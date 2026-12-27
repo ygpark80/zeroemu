@@ -49,6 +49,7 @@ const SO_PROTOCOL: u64 = 38;
 const SO_DOMAIN: u64 = 39;
 const SHUT_RD: u64 = 0;
 const SHUT_WR: u64 = 1;
+const SHUT_RDWR: u64 = 2;
 /// Bytes a receive queue holds before senders block.
 const QUEUE_LIMIT: usize = 256 << 10;
 const IO_MAX: u64 = 16 << 20;
@@ -671,7 +672,7 @@ impl Socket {
             let st = self.st.lock().unwrap();
             (st.name.clone().unwrap_or_default(), st.connected, st.shut_wr, st.peer.clone())
         };
-        if shut_wr {
+        if shut_wr && (connected || (self.ty == SOCK_DGRAM && dest.is_some())) {
             return Err(EPIPE);
         }
         let len = data.len();
@@ -787,8 +788,14 @@ impl Socket {
                 (st.connected, st.shut_rd, st.peer.as_ref().and_then(Weak::upgrade))
             };
             let gone = connected && self.ty != SOCK_DGRAM && peer.is_none_or(|p| p.closed());
-            if self.ty != SOCK_DGRAM && !connected {
-                return Err(ENOTCONN);
+            if !connected {
+                // In net/unix/af_unix.c, stream and seqpacket reads check for an
+                // established connection but report different errors.
+                match self.ty {
+                    SOCK_STREAM => return Err(EINVAL),
+                    SOCK_SEQPACKET => return Err(ENOTCONN),
+                    _ => {}
+                }
             }
             {
                 let mut q = self.rx.lock().unwrap();
@@ -853,7 +860,9 @@ impl Socket {
                         EVENTS.bump_key(self.key());
                     }
                 }
-                if q.write_closed || gone || shut_rd {
+                // unix_dgram_recvmsg leaves an empty nonblocking datagram read
+                // at EAGAIN even after read shutdown.
+                if q.write_closed || gone || (shut_rd && (self.ty != SOCK_DGRAM || !nonblock)) {
                     let n = out.len();
                     return Ok((out, fds, from, cred, n)); // EOF
                 }
@@ -1102,6 +1111,9 @@ impl Kernel {
                         if let Some(c) = backlog.pop_front() {
                             break c;
                         }
+                        if st.shut_rd {
+                            return Err(if file.nonblock() { EAGAIN } else { EINVAL });
+                        }
                     }
                     if file.nonblock() {
                         return Err(EAGAIN);
@@ -1170,6 +1182,9 @@ impl Kernel {
                     return Ok(0);
                 }
                 let mut lst = listener.st.lock().unwrap();
+                if lst.shut_rd {
+                    return Err(ECONNREFUSED);
+                }
                 let (listen_cred, listen_name) = (lst.listen_cred, lst.name.clone());
                 let server = Socket::new(sock.ty, listen_cred);
                 let backlog = lst.backlog.as_mut().ok_or(ECONNREFUSED)?;
@@ -1223,14 +1238,15 @@ impl Kernel {
             recvmsg => self.recvmsg(t, int(a[0]), a[1], a[2]),
             shutdown => {
                 let (sock, _) = self.sock(t, int(a[0]))?;
-                let mut st = sock.st.lock().unwrap();
-                if !st.connected {
-                    return Err(ENOTCONN);
+                let how = int(a[1]) as u64;
+                if how > SHUT_RDWR {
+                    return Err(EINVAL);
                 }
-                if a[1] != SHUT_WR {
+                let mut st = sock.st.lock().unwrap();
+                if how != SHUT_WR {
                     st.shut_rd = true;
                 }
-                if a[1] != SHUT_RD {
+                if how != SHUT_RD {
                     st.shut_wr = true;
                     if sock.ty != SOCK_DGRAM
                         && let Some(p) = st.peer.as_ref().and_then(Weak::upgrade)

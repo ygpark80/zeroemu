@@ -63,6 +63,7 @@ typedef unsigned int u32;
 #define NR_connect 203
 #define NR_sendto 206
 #define NR_recvfrom 207
+#define NR_setsockopt 208
 #define NR_accept4 242
 #define NR_prlimit64 261
 
@@ -1465,6 +1466,65 @@ static int ends_within(i64 (*fn)(void), i64 ms) {
     return 0;
 }
 
+__attribute__((noinline)) static void unix_shutdown_checks(void) {
+    int tys[3] = {1 /* SOCK_STREAM */, 2 /* SOCK_DGRAM */, 5 /* SOCK_SEQPACKET */};
+    for (int i = 0; i < 3; i++) {
+        int s = (int)sys(NR_socket, 1, tys[i], 0);
+        check(s >= 0 && sys(NR_shutdown, s, 3) == -22, "shutdown with invalid how is EINVAL");
+        check(sys(NR_shutdown, s, 1 /* SHUT_WR */) == 0, "shutdown on unconnected socket succeeds");
+        check(sys(NR_sendto, s, "x", 1, 0x4000 /* MSG_NOSIGNAL */, 0, 0) == -107,
+              "unconnected send after SHUT_WR is ENOTCONN");
+        sys(NR_close, s);
+        for (int how = 0; how <= 2; how += 2) {
+            s = (int)sys(NR_socket, 1, tys[i], 0);
+            check(s >= 0 && sys(NR_shutdown, s, how) == 0,
+                  "unconnected SHUT_RD or SHUT_RDWR succeeds");
+            char byte;
+            const int recv_errors[] = {-22, -11, -107};
+            check(sys(NR_recvfrom, s, &byte, 1, 0x40 /* MSG_DONTWAIT */, 0, 0) == recv_errors[i],
+                  "unconnected receive after read shutdown: stream EINVAL, dgram EAGAIN, seqpacket ENOTCONN");
+            sys(NR_close, s);
+        }
+    }
+
+    char dsa[110];
+    u64 dlen = abstract_addr(dsa, "shut-dgram-dst");
+    int dst = dgram_at("shut-dgram-dst");
+    int dg = (int)sys(NR_socket, 1, 2 /* SOCK_DGRAM */, 0);
+    check(dst >= 0 && dg >= 0 && sys(NR_shutdown, dg, 1 /* SHUT_WR */) == 0 &&
+              sys(NR_sendto, dg, "x", 1, 0x4000 /* MSG_NOSIGNAL */, dsa, dlen) == -32,
+          "unconnected dgram sendto after SHUT_WR is EPIPE");
+    sys(NR_close, dg);
+    sys(NR_close, dst);
+
+    int ltys[2] = {1 /* SOCK_STREAM */, 5 /* SOCK_SEQPACKET */};
+    for (int i = 0; i < 2; i++) {
+        char lsa[110];
+        u64 llen = abstract_addr(lsa, i == 0 ? "shut-lst-stream" : "shut-lst-seq");
+        int lst = (int)sys(NR_socket, 1, ltys[i], 0);
+        int nb = (int)sys(NR_socket, 1, ltys[i] | 04000 /* SOCK_NONBLOCK */, 0);
+        char nsa[110];
+        u64 nlen = abstract_addr(nsa, i == 0 ? "shut-nb-stream" : "shut-nb-seq");
+        int c = (int)sys(NR_socket, 1, ltys[i], 0);
+        // Bound the blocking accept even if it stops observing shutdown.
+        const i64 timeout[2] = {1, 0}; // timeval
+        check(lst >= 0 && sys(NR_bind, lst, lsa, llen) == 0 && sys(NR_listen, lst, 4) == 0 &&
+                  sys(NR_setsockopt, lst, 1 /* SOL_SOCKET */, 20 /* SO_RCVTIMEO */,
+                      timeout, sizeof timeout) == 0 &&
+                  sys(NR_shutdown, lst, 0 /* SHUT_RD */) == 0 &&
+                  sys(NR_accept4, lst, 0, 0, 0) == -22 &&
+                  sys(NR_connect, c, lsa, llen) == -111,
+              "listening socket after SHUT_RD: blocking accept EINVAL, connect ECONNREFUSED");
+        check(nb >= 0 && sys(NR_bind, nb, nsa, nlen) == 0 && sys(NR_listen, nb, 4) == 0 &&
+                  sys(NR_shutdown, nb, 0 /* SHUT_RD */) == 0 &&
+                  sys(NR_accept4, nb, 0, 0, 0) == -11,
+              "nonblocking listening socket after SHUT_RD: accept EAGAIN");
+        sys(NR_close, c);
+        sys(NR_close, nb);
+        sys(NR_close, lst);
+    }
+}
+
 // What a datagram sender waiting at a unix socket that closes, connects elsewhere or shuts
 // down reading is told, which sends raise SIGPIPE, accept with no descriptor to give, and
 // a bind to a name whose socket the binder is connecting to.
@@ -1894,6 +1954,7 @@ int cmain(void) {
     splice_checks();
     device_fstat();
     unix_close_checks();
+    unix_shutdown_checks();
     puts_(failures ? "SOME CHECKS FAILED\n" : "all checks passed\n");
     return failures;
 }
