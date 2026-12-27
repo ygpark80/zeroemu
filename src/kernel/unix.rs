@@ -784,8 +784,14 @@ impl Socket {
                 (st.connected, st.shut_rd, st.peer.as_ref().and_then(Weak::upgrade))
             };
             let gone = connected && self.ty != SOCK_DGRAM && peer.is_none_or(|p| p.closed());
-            if self.ty != SOCK_DGRAM && !connected {
-                return Err(ENOTCONN);
+            if !connected {
+                // In net/unix/af_unix.c, stream and seqpacket reads check for an
+                // established connection but report different errors.
+                match self.ty {
+                    SOCK_STREAM => return Err(EINVAL),
+                    SOCK_SEQPACKET => return Err(ENOTCONN),
+                    _ => {}
+                }
             }
             {
                 let mut q = self.rx.lock().unwrap();
@@ -850,7 +856,9 @@ impl Socket {
                         EVENTS.bump_key(self.key());
                     }
                 }
-                if q.write_closed || gone || shut_rd {
+                // unix_dgram_recvmsg leaves an empty nonblocking datagram read
+                // at EAGAIN even after read shutdown.
+                if q.write_closed || gone || (shut_rd && (self.ty != SOCK_DGRAM || !nonblock)) {
                     let n = out.len();
                     return Ok((out, fds, from, cred, n)); // EOF
                 }

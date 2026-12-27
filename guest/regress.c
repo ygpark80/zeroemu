@@ -63,6 +63,7 @@ typedef unsigned int u32;
 #define NR_connect 203
 #define NR_sendto 206
 #define NR_recvfrom 207
+#define NR_setsockopt 208
 #define NR_accept4 242
 #define NR_prlimit64 261
 
@@ -1465,9 +1466,6 @@ static int ends_within(i64 (*fn)(void), i64 ms) {
     return 0;
 }
 
-// What a datagram sender waiting at a unix socket that closes, connects elsewhere or shuts
-// down reading is told, which sends raise SIGPIPE, accept with no descriptor to give, and
-// a bind to a name whose socket the binder is connecting to.
 __attribute__((noinline)) static void unix_shutdown_checks(void) {
     int tys[3] = {1 /* SOCK_STREAM */, 2 /* SOCK_DGRAM */, 5 /* SOCK_SEQPACKET */};
     for (int i = 0; i < 3; i++) {
@@ -1477,6 +1475,16 @@ __attribute__((noinline)) static void unix_shutdown_checks(void) {
         check(sys(NR_sendto, s, "x", 1, 0x4000 /* MSG_NOSIGNAL */, 0, 0) == -107,
               "unconnected send after SHUT_WR is ENOTCONN");
         sys(NR_close, s);
+        for (int how = 0; how <= 2; how += 2) {
+            s = (int)sys(NR_socket, 1, tys[i], 0);
+            check(s >= 0 && sys(NR_shutdown, s, how) == 0,
+                  "unconnected SHUT_RD or SHUT_RDWR succeeds");
+            char byte;
+            const int recv_errors[] = {-22, -11, -107};
+            check(sys(NR_recvfrom, s, &byte, 1, 0x40 /* MSG_DONTWAIT */, 0, 0) == recv_errors[i],
+                  "unconnected receive after read shutdown: stream EINVAL, dgram EAGAIN, seqpacket ENOTCONN");
+            sys(NR_close, s);
+        }
     }
 
     char dsa[110];
@@ -1498,7 +1506,11 @@ __attribute__((noinline)) static void unix_shutdown_checks(void) {
         char nsa[110];
         u64 nlen = abstract_addr(nsa, i == 0 ? "shut-nb-stream" : "shut-nb-seq");
         int c = (int)sys(NR_socket, 1, ltys[i], 0);
+        // Bound the blocking accept even if it stops observing shutdown.
+        const i64 timeout[2] = {1, 0}; // timeval
         check(lst >= 0 && sys(NR_bind, lst, lsa, llen) == 0 && sys(NR_listen, lst, 4) == 0 &&
+                  sys(NR_setsockopt, lst, 1 /* SOL_SOCKET */, 20 /* SO_RCVTIMEO */,
+                      timeout, sizeof timeout) == 0 &&
                   sys(NR_shutdown, lst, 0 /* SHUT_RD */) == 0 &&
                   sys(NR_accept4, lst, 0, 0, 0) == -22 &&
                   sys(NR_connect, c, lsa, llen) == -111,
@@ -1513,6 +1525,9 @@ __attribute__((noinline)) static void unix_shutdown_checks(void) {
     }
 }
 
+// What a datagram sender waiting at a unix socket that closes, connects elsewhere or shuts
+// down reading is told, which sends raise SIGPIPE, accept with no descriptor to give, and
+// a bind to a name whose socket the binder is connecting to.
 __attribute__((noinline)) static void unix_close_checks(void) {
     check(within(dgram_peer_closes, 5000), "a connected datagram send waiting for room is ECONNREFUSED when the receiver closes, and the next is ENOTCONN");
     check(within(dgram_sendto_closed, 5000), "a datagram sendto waiting at a socket that closes is ECONNREFUSED, and leaves the sender connected to another");
