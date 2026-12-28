@@ -24,7 +24,7 @@ use super::{Kernel, Process, Thread};
 use crate::errno::*;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 // ioctls (_IOC(dir, 'b', nr, size)).
@@ -220,7 +220,7 @@ struct Ref {
 struct BThread {
     /// Asleep in binder_read, waiting for `cv`.
     parked: bool,
-    cv: Arc<Condvar>,
+    cv: Arc<super::park::WaitQueue>,
     /// The fd was closed: its next read returns to the guest with nothing.
     need_return: bool,
     todo: VecDeque<Work>,
@@ -367,7 +367,7 @@ struct World {
 /// Threads woken, and poll keys bumped, while the lock is held.
 #[derive(Default)]
 struct Pending {
-    wakes: Vec<Arc<Condvar>>,
+    wakes: Vec<Arc<super::park::WaitQueue>>,
     keys: Vec<usize>,
 }
 
@@ -438,12 +438,12 @@ impl std::ops::DerefMut for Guard {
 impl Guard {
     /// Thread::sleep with the lock let go meanwhile. Whoever this thread woke is
     /// told first, since the lock comes back only when this thread wakes.
-    fn sleep(mut self, t: &Thread, cv: &Condvar, timeout: Duration) -> Guard {
+    fn sleep(mut self, t: &Thread, cv: &super::park::WaitQueue, timeout: Duration) -> Guard {
         let mut g = self.0.take().unwrap();
         if let Some(w) = g.as_mut() {
             w.pending.tell();
         }
-        Guard(Some(t.sleep(cv, g, timeout)))
+        Guard(Some(t.sleep(cv, &WORLD, g, timeout)))
     }
 }
 

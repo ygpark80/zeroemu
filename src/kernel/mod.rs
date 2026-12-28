@@ -39,6 +39,7 @@ mod memory;
 mod misc;
 mod mount;
 mod netlink;
+mod park;
 mod process;
 mod procfs;
 mod properties;
@@ -137,8 +138,8 @@ fn seed_network_config(data: &crate::tmpfs::Tmpfs) {
 }
 
 pub(super) const POLL: Duration = Duration::from_millis(200);
-/// For sleeps every wakeup reaches directly (Thread::sleep): only a kick lost
-/// in the instant before the sleep starts ever waits this long.
+/// For sleeps every wakeup reaches directly (park.rs), and any other wait that looks
+/// again by itself this often in case one doesn't.
 pub(super) const IDLE: Duration = Duration::from_secs(2);
 /// For sleeps that every wakeup, kicks included, reaches under the lock they look and
 /// sleep under (futex waits, and the EVENTS waits of poll, select and epoll): nothing
@@ -676,7 +677,7 @@ pub struct Process {
     sig: Mutex<Actions>,
     threads: Mutex<Vec<Arc<Thread>>>,
     children: Mutex<Vec<i32>>,
-    child_cv: Condvar,
+    child_cv: park::WaitQueue,
     /// Wait status once the process is a zombie.
     status: Mutex<Option<i32>>,
     /// Set by exit_group / a fatal signal: the status the process will report.
@@ -717,13 +718,11 @@ pub struct Thread {
     pub tid: i32,
     pub proc: Arc<Process>,
     last_fault: Mutex<Option<FaultRegs>>,
-    /// The condvar this thread sleeps on, for a kick to wake it.
-    sleeping_on: Mutex<Option<SleepOn>>,
+    /// Where it sleeps, for a kick to wake it (park.rs).
+    parker: Arc<park::Parker>,
     /// The signals an rt_sigtimedwait is waiting for: they are blocked, so
     /// sending one kicks nobody else's way.
     sigwait_set: AtomicU64,
-    nap_lock: Mutex<()>,
-    nap_cv: Condvar,
     clear_child_tid: AtomicU64,
     mask: AtomicU64,
     /// Mask to restore after a sigsuspend once its handler returns.
@@ -1072,11 +1071,6 @@ struct FaultRegs {
     write: bool,
 }
 
-struct SleepOn(*const Condvar);
-// The pointer is only used under Thread::sleeping_on, and the sleeper clears
-// it under that lock before the condvar can go away.
-unsafe impl Send for SleepOn {}
-
 /// Locked access to a live process's address space.
 pub struct Mm<'a>(MutexGuard<'a, Option<AddressSpace>>);
 
@@ -1128,10 +1122,8 @@ impl Thread {
     fn new(tid: i32, proc: Arc<Process>, mask: u64, own_files: Option<Arc<Mutex<FdTable>>>) -> Arc<Thread> {
         Arc::new(Thread {
             last_fault: Mutex::new(None),
-            sleeping_on: Mutex::new(None),
+            parker: Default::default(),
             sigwait_set: AtomicU64::new(0),
-            nap_lock: Mutex::new(()),
-            nap_cv: Condvar::new(),
             own_files,
             tid,
             proc,
@@ -1253,43 +1245,47 @@ impl Thread {
         }
     }
 
+    /// Wakes it if it sleeps in the kernel, or keeps it from the sleep it is on its way
+    /// to: after what it is to find when it looks again.
     fn wake_sleeper(&self) {
-        if let Some(cv) = &*self.sleeping_on.lock().unwrap() {
-            unsafe { (*cv.0).notify_all() };
-        }
+        self.parker.tell();
         self.futex.kick();
     }
 
-    /// Sleeps on `cv` until it is notified, the thread is kicked, or `timeout`
-    /// passes. Anything that can end the sleep must notify `cv`.
-    fn sleep<'a, T>(&self, cv: &Condvar, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T> {
-        *self.sleeping_on.lock().unwrap() = Some(SleepOn(cv));
-        let g = if self.interrupted() { g } else { cv.wait_timeout(g, timeout).unwrap().0 };
-        *self.sleeping_on.lock().unwrap() = None;
-        g
+    /// Before looking for a reason not to sleep, for a sleep that must not miss one that
+    /// comes after the look: what to pass to `wait_for_turn` or `nap_since`.
+    fn told(&self) -> u64 {
+        self.parker.told()
     }
 
-    /// As `sleep` for a thread that can't do anything about a signal until it gets
-    /// where it is going, so only dying ends the wait. A signal still wakes it, but then
-    /// it goes back to sleep, as it would not if this looked at signals.
-    fn wait_for_turn<'a, T>(&self, cv: &Condvar, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T> {
-        *self.sleeping_on.lock().unwrap() = Some(SleepOn(cv));
-        // Whoever marks it dying kicks it without the lock `g` guards (exit_group,
-        // a fatal signal), so the kick can come between the look at `dying` and the
-        // wait, and be lost: waiting DYING_LOOK at most, a dying thread is gone within
-        // one rather than at the end of `timeout`, while execve waits for it. It goes
-        // back to its caller after each, which looks again at what it waits for: what
-        // came between two waits would be missed by waiting again here.
-        const DYING_LOOK: Duration = Duration::from_millis(10);
-        let g = if self.dying.load(Ordering::Acquire) { g } else { cv.wait_timeout(g, timeout.min(DYING_LOOK)).unwrap().0 };
-        *self.sleeping_on.lock().unwrap() = None;
-        g
+    /// Sleeps on `q` until it is notified, the thread is kicked, or `timeout` passes,
+    /// with `g`, which holds `m`, let go meanwhile. Not at all if a signal or exit
+    /// waits for it already. Anything else that can end the sleep must notify `q`.
+    fn sleep<'a, T>(&self, q: &park::WaitQueue, m: &'a Mutex<T>, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T> {
+        let seen = self.told();
+        if self.interrupted() { g } else { q.wait(&self.parker, seen, m, g, timeout) }
     }
 
-    /// Sleeps for `d` unless kicked.
+    /// As `sleep` for a thread that can't do anything about a signal until it gets where
+    /// it is going, so it doesn't look for one: a signal still wakes it, but then the
+    /// caller, which looks again at what it waits for, goes back to sleep. `seen` is from
+    /// `told`, before the caller looked whether the thread is dying and at anything else
+    /// a kick or nudge tells it of.
+    fn wait_for_turn<'a, T>(&self, seen: u64, q: &park::WaitQueue, m: &'a Mutex<T>, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T> {
+        q.wait(&self.parker, seen, m, g, timeout)
+    }
+
+    /// Sleeps for `d` unless kicked, or a signal or exit waits for it already.
     fn nap(&self, d: Duration) {
-        let g = self.nap_lock.lock().unwrap();
-        drop(self.sleep(&self.nap_cv, g, d));
+        let seen = self.told();
+        if !self.interrupted() {
+            self.nap_since(seen, d);
+        }
+    }
+
+    /// Sleeps for `d` unless kicked since `seen` was read (`told`).
+    fn nap_since(&self, seen: u64, d: Duration) {
+        self.parker.park(seen, d);
     }
 }
 
@@ -1811,7 +1807,7 @@ impl Kernel {
             sig: Mutex::new(Actions::default()),
             threads: Mutex::new(Vec::new()),
             children: Mutex::new(Vec::new()),
-            child_cv: Condvar::new(),
+            child_cv: Default::default(),
             status: Mutex::new(None),
             exiting: Mutex::new(None),
             pending: Default::default(),

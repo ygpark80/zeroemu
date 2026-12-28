@@ -21,7 +21,7 @@ use crate::vfs::{Dirent, Node, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(super) const AT_FDCWD: i64 = -100;
@@ -403,7 +403,7 @@ impl FdTable {
 
 pub struct Pipe {
     st: Mutex<PipeState>,
-    cv: Condvar,
+    cv: super::park::WaitQueue,
 }
 
 struct PipeState {
@@ -483,7 +483,7 @@ impl Pipe {
                 yielded = true;
                 continue;
             }
-            st = t.sleep(&self.cv, st, super::IDLE);
+            st = t.sleep(&self.cv, &self.st, st, super::IDLE);
             yielded = false;
         }
     }
@@ -508,6 +508,7 @@ impl Pipe {
     fn wait_held<'a>(
         &'a self, t: &Thread, st: std::sync::MutexGuard<'a, PipeState>, yielded: &mut bool,
     ) -> Result<std::sync::MutexGuard<'a, PipeState>, i64> {
+        let seen = t.told();
         if t.dying.load(Ordering::Acquire) || t.fatal_signal_pending() {
             return Err(ERESTARTSYS);
         }
@@ -515,7 +516,11 @@ impl Pipe {
             *yielded = true;
             return Ok(self.yield_vcpu(st));
         }
-        Ok(t.wait_for_turn(&self.cv, st, super::IDLE))
+        // A pending signal can become one that ends the process with nobody telling this
+        // thread: another thread sets its action back to the default. So it looks again
+        // soon. The wait is rare, and short unless the splice's output is stuck.
+        const LOOK: std::time::Duration = std::time::Duration::from_millis(10);
+        Ok(t.wait_for_turn(seen, &self.cv, &self.st, st, LOOK))
     }
 
     /// What a splice out of the pipe gives its output, once there is something: a copy
@@ -563,7 +568,7 @@ impl Pipe {
                 yielded = true;
                 continue;
             }
-            st = t.sleep(&self.cv, st, super::IDLE);
+            st = t.sleep(&self.cv, &self.st, st, super::IDLE);
             yielded = false;
         }
     }
@@ -597,7 +602,7 @@ impl Pipe {
                 yielded = true;
                 continue;
             }
-            st = t.sleep(&self.cv, st, super::IDLE);
+            st = t.sleep(&self.cv, &self.st, st, super::IDLE);
             yielded = false;
         }
     }
@@ -632,7 +637,7 @@ impl Pipe {
                 yielded = true;
                 continue;
             }
-            st = t.sleep(&self.cv, st, super::IDLE);
+            st = t.sleep(&self.cv, &self.st, st, super::IDLE);
             yielded = false;
         }
     }
@@ -708,7 +713,7 @@ impl Pipe {
                 drop(i);
                 o
             };
-            drop(t.sleep(&p.cv, g, super::IDLE));
+            drop(t.sleep(&p.cv, &p.st, g, super::IDLE));
             yielded = false;
         }
     }
@@ -764,7 +769,7 @@ impl Held<'_> {
     /// The output took the first `used` bytes: they leave the pipe, as Linux moves the
     /// tail past them, and the read side is free again. Those waiting for it (readers,
     /// splices out of the pipe or from it into another) and, when bytes left, writers
-    /// waiting for room all sleep on the condvar. Pollers hear only of bytes leaving: the
+    /// waiting for room all sleep on the wait queue. Pollers hear only of bytes leaving: the
     /// hold itself changes nothing they look at, as pipe_poll takes no mutex.
     fn settle(&mut self, used: usize) {
         if std::mem::replace(&mut self.settled, true) {
@@ -1340,7 +1345,7 @@ impl Kernel {
             umask => Ok(t.proc.umask.swap(a[0] as u32 & 0o777, Ordering::Relaxed) as i64),
             pipe2 => {
                 let st = PipeState { buf: VecDeque::new(), readers: 1, writers: 1, cap: pipe_cap(), reserved: 0, held: false };
-                let shared = Arc::new(Pipe { st: Mutex::new(st), cv: Condvar::new() });
+                let shared = Arc::new(Pipe { st: Mutex::new(st), cv: Default::default() });
                 let flags = a[1] as u32 & O_NONBLOCK;
                 let cloexec = a[1] & O_CLOEXEC != 0;
                 let r = File::new(Kind::Pipe(PipeEnd { pipe: shared.clone(), write: false }), flags);
