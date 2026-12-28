@@ -1,6 +1,23 @@
-# zeroemu
+<div align="center">
 
-**Zero emulation.**
+<img src="docs/images/logo.png" alt="" width="128" height="128">
+
+<h1>zeroemu</h1>
+
+<p><strong>Zero emulation.</strong> Android on your Mac's own CPU.</p>
+
+<p>
+  <a href="https://github.com/zeroemu/zeroemu/releases/tag/v0.8.0"><strong>Download</strong></a> ·
+  <a href="#with-homebrew">Homebrew</a> ·
+  <a href="docs/INTERNALS.md">Internals</a> ·
+  <a href="docs/PERFORMANCE.md">Performance</a> ·
+  <a href="docs/KNOWN-GAPS.md">Known gaps</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
+
+<img src="docs/images/hero.png" alt="zeroemu.app's list of devices, beside a zeroemu window showing Android's home screen in a Pixel 10 Pro frame" width="800">
+
+</div>
 
 zeroemu runs Android on a Mac without emulating a phone. It boots the same system
 image as the Android Emulator, from Google's Android SDK, but runs Android's programs
