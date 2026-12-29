@@ -120,8 +120,8 @@ jobs:
 
   windows-check:
     name: Windows compile check
-    # This only keeps the Windows build compiling: GitHub's runners can't run it, and
-    # scripts/test-windows.ps1 does on a PC. cargo check doesn't link, so any host can
+    # This only keeps the Windows build compiling. Nothing here runs it:
+    # scripts/test-windows.ps1 does, on a PC. cargo check doesn't link, so any host can
     # check the Windows target.
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
