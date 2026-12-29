@@ -68,7 +68,8 @@ pub fn identity(file: Option<&File>) -> io::Result<Identity> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        Ok([1, m.creation_time(), m.len(), m.last_write_time()])
+        let (volume, number) = crate::hostfile::id(file)?;
+        Ok([volume, number, m.len(), m.last_write_time()])
     }
 }
 
@@ -443,7 +444,7 @@ impl Checkpoints {
             Err(e) => return Err(e),
         };
         // Its length and mtime change as it is written: the same file is the same device
-        // and inode (on Windows, creation time).
+        // and inode (on Windows, volume and file number).
         if there[..2] != self.file[..2] {
             return Err(io::Error::other("another file has its name now; it is left as it is"));
         }

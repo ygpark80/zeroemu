@@ -21,13 +21,42 @@ without it the VM cannot be created. `cargo build` relinks the binary and drops 
 signature, so after a plain `cargo build`, sign it again as above. `cargo test` goes
 through the same runner, so test binaries are signed too.
 
-On Windows, enable the "Windows Hypervisor Platform" optional feature. Windows has
-never run zeroemu yet; from a Mac, check that it still compiles with:
+On Windows, enable the "Windows Hypervisor Platform" optional feature. From
+a Mac, check that the Windows build still compiles with:
 
 ```sh
 rustup target add x86_64-pc-windows-msvc
 cargo check --release --target x86_64-pc-windows-msvc
 ```
+
+To try it on a Windows PC (x86_64, Windows 10 or 11), build it on the Mac with
+[llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases), which the PC then
+doesn't need, nor Rust:
+
+```sh
+LLVM_MINGW=<llvm-mingw>/bin scripts/build-windows.sh
+```
+
+and copy `target/windows` to the PC. There, turn the feature on once, in PowerShell as
+administrator, and restart Windows:
+
+```powershell
+Enable-WindowsOptionalFeature -Online -All -FeatureName HypervisorPlatform
+```
+
+Then, in the copied folder, run the unit tests and the x86_64 guests:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File test-windows.ps1 -Exe zeroemu.exe -Guests guest -UnitTests zeroemu-tests.exe
+```
+
+To boot Android there, install the SDK's `emulator` and
+`system-images;android-36.1;google_apis_playstore;x86_64` packages, and run `zeroemu.exe`.
+`ZEROEMU_SAVE_FRAMES=<file.bmp>` keeps the newest frame shown in a file, at most one a
+second, and `ZEROEMU_SAVE_WINDOW=<file.bmp>` the whole window, with its bar and frame. Both
+work over ssh too, where the window is on no screen. `ZEROEMU_LIST_SNAPSHOT` (below) draws
+the list of devices and its forms there too, in one look. Windows's Smart App
+Control blocks an unsigned `zeroemu.exe`.
 
 ## Running programs and inspecting images
 

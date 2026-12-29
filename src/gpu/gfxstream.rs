@@ -609,6 +609,9 @@ pub struct Gfxstream {
     direct: AtomicBool,
     /// The resource last shown.
     scanout: AtomicU32,
+    /// Resources with guest pages attached, and so with a copy of them in the renderer
+    /// that a transfer goes through. Changed and read on the worker, beside the calls.
+    backed: Mutex<std::collections::HashSet<u32>>,
     /// Resources that are a context's pipe to its render thread: the guest's GLES
     /// stream (emulation EGL sends it over the pipe, not ASG). Their transfers touch
     /// no GL state and a read waits for the render thread's reply, so they run on the
@@ -836,6 +839,7 @@ pub fn open(display: Display) -> Result<Arc<dyn GpuBackend>, String> {
         frame: Mutex::new(Vec::new()),
         direct: AtomicBool::new(false),
         scanout: AtomicU32::new(0),
+        backed: Mutex::default(),
         pipes: Mutex::new(Pipes::default()),
         pipe_ctx: Mutex::new(std::collections::HashMap::new()),
         maps: MapsLock::default(),
@@ -1039,6 +1043,9 @@ impl GpuBackend for Gfxstream {
         // One trip to the worker for both.
         ck(self.exclusive(|| unsafe {
             let r = (self.api.resource_create)(&c, ptr, buf.len() as u32);
+            if r == 0 && !buf.is_empty() {
+                self.set_backed(args.handle, true);
+            }
             if r == 0 && ctx_id != 0 {
                 (self.api.ctx_attach)(ctx_id as i32, args.handle as i32);
             }
@@ -1078,6 +1085,7 @@ impl GpuBackend for Gfxstream {
                     (self.api.resource_unref)(handle);
                     return r;
                 }
+                self.set_backed(handle, true);
             }
             if ctx_id != 0 {
                 (self.api.ctx_attach)(ctx_id as i32, handle as i32);
@@ -1095,6 +1103,7 @@ impl GpuBackend for Gfxstream {
             if detach {
                 (self.api.detach_iov)(handle as i32);
             }
+            self.set_backed(handle, false);
             (self.api.resource_unref)(handle)
         });
     }
@@ -1102,11 +1111,20 @@ impl GpuBackend for Gfxstream {
     fn attach_iov(&self, handle: u32, iov: Iov) -> Result<(), i64> {
         let buf = iov_buf(&iov);
         let ptr = if buf.is_empty() { std::ptr::null() } else { buf.as_ptr() };
-        ck(self.for_resource(handle, || unsafe { (self.api.attach_iov)(handle as i32, ptr, buf.len() as i32) }))
+        ck(self.for_resource(handle, || {
+            let r = unsafe { (self.api.attach_iov)(handle as i32, ptr, buf.len() as i32) };
+            if r == 0 {
+                self.set_backed(handle, true);
+            }
+            r
+        }))
     }
 
     fn detach_iov(&self, handle: u32) {
-        self.for_resource(handle, || unsafe { (self.api.detach_iov)(handle as i32) });
+        self.for_resource(handle, || {
+            unsafe { (self.api.detach_iov)(handle as i32) };
+            self.set_backed(handle, false);
+        });
     }
 
     fn ctx_attach_resource(&self, ctx_id: u32, handle: u32) {
@@ -1238,11 +1256,22 @@ impl GpuBackend for Gfxstream {
 }
 
 impl Gfxstream {
+    fn set_backed(&self, handle: u32, backed: bool) {
+        let mut g = self.backed.lock().unwrap_or_else(|p| p.into_inner());
+        if backed {
+            g.insert(handle);
+        } else {
+            g.remove(&handle);
+        }
+    }
+
     /// A scanout's pixels: width, height, DRM fourcc and rows. A buffer only the GPU
     /// touches has no guest pages until it's mapped or transferred (drm's
     /// Resource::guest_pages), so the renderer has no copy of it for a transfer to read
     /// from (VirtioGpuResource::AttachIov sizes that copy): its color buffer is read
-    /// instead, as the transfer itself would read it.
+    /// instead, as the transfer itself would read it. A renderer that doesn't export that
+    /// (the Windows one) is given the buffer to read into as the backing, for as long as
+    /// the read takes.
     fn read_frame(&self, handle: u32) -> Option<(u32, u32, u32, Vec<u8>)> {
         let mut px = Vec::new();
         let (w, h, fourcc) = self.read_frame_into(handle, &mut px)?;
@@ -1278,7 +1307,21 @@ impl Gfxstream {
         }
         let iov = Iovec { iov_base: ptr, iov_len: len as usize };
         let b = CBox { x: 0, y: 0, z: 0, w, h, d: 1 };
-        (self.worker.run(|| unsafe { (self.api.transfer_read)(handle, 0, 0, w * 4, 0, &b, 0, &iov, 1) }) == 0).then_some((w, h, info.drm_fourcc))
+        let r = self.worker.run(|| unsafe {
+            let lend = !self.backed.lock().unwrap_or_else(|p| p.into_inner()).contains(&handle);
+            if lend {
+                let r = (self.api.attach_iov)(handle as i32, &iov, 1);
+                if r != 0 {
+                    return r;
+                }
+            }
+            let r = (self.api.transfer_read)(handle, 0, 0, w * 4, 0, &b, 0, &iov, 1);
+            if lend {
+                (self.api.detach_iov)(handle as i32);
+            }
+            r
+        });
+        (r == 0).then_some((w, h, info.drm_fourcc))
     }
 
     fn xfer(&self, f: FnXfer, handle: u32, t: &Transfer, write: bool) -> Result<(), i64> {
@@ -1618,8 +1661,32 @@ fn load_backend(path: &std::path::Path) -> Result<*mut c_void, String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let h = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    // LOAD_WITH_ALTERED_SEARCH_PATH is for absolute paths only.
+    let path = &std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // It asks for libEGL, libGLESv2 and vulkan-1 by name alone, and the C++ library it
+    // was built with is a folder up.
+    let lib64 = path.parent().unwrap_or(path);
+    let mut dirs = vec![lib64.to_path_buf(), lib64.join("gles_angle"), lib64.join("vulkan")];
+    dirs.extend(lib64.parent().map(|p| p.to_path_buf()));
+    dirs.extend(std::env::var_os("PATH").iter().flat_map(std::env::split_paths));
+    if let Ok(all) = std::env::join_paths(dirs) {
+        unsafe { std::env::set_var("PATH", all) };
+    }
+    // Not ANGLE, which macOS needs: here its Direct3D 11 backend crashes in a draw
+    // as SurfaceFlinger starts (emulator 37.3.10), and the PC's own OpenGL works.
+    let load = |path: &std::path::Path| {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) }
+    };
+    // The emulator's own C++ library first, for the renderer to find loaded: Windows's
+    // folder comes before PATH, and one there that is older than the renderer was built
+    // with crashes it (std::mutex's layout changed in 14.40).
+    for name in ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"] {
+        if let Some(p) = lib64.parent().map(|p| p.join(name)).filter(|p| p.is_file()) {
+            load(&p);
+        }
+    }
+    let h = load(path);
     if h.is_null() {
         Err(format!("LoadLibraryExW {}: error {}", path.display(), unsafe { GetLastError() }))
     } else {
@@ -2214,6 +2281,7 @@ mod tests {
             frame: Mutex::new(Vec::new()),
             direct: AtomicBool::new(false),
             scanout: AtomicU32::new(0),
+            backed: Mutex::default(),
             pipes: Mutex::new(Pipes::default()),
             pipe_ctx: Mutex::new(std::collections::HashMap::new()),
             maps: MapsLock::default(),

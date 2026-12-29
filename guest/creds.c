@@ -1,4 +1,4 @@
-// Freestanding arm64 test of zeroemu's credentials and process control (no
+// Freestanding test of zeroemu's credentials and process control (no
 // libc): uids/gids and groups, capabilities and securebits, prctl, seccomp,
 // rlimits, scheduling and I/O priorities, process groups and sessions,
 // reparenting to pid 1 and to a subreaper, parent-death signals, waitid,
@@ -100,17 +100,7 @@ typedef unsigned short u16;
 #define E2BIG 7
 #define EOPNOTSUPP 95
 
-static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
-    register i64 x8 __asm__("x8") = n;
-    register i64 x0 __asm__("x0") = a;
-    register i64 x1 __asm__("x1") = b;
-    register i64 x2 __asm__("x2") = c;
-    register i64 x3 __asm__("x3") = d;
-    register i64 x4 __asm__("x4") = e;
-    register i64 x5 __asm__("x5") = f;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-    return x0;
-}
+#include "arch.h"
 #define sys(...) sys6_(__VA_ARGS__, 0, 0, 0, 0, 0, 0)
 #define sys6_(n, a, b, c, d, e, f, ...) sys6(n, (i64)(a), (i64)(b), (i64)(c), (i64)(d), (i64)(e), (i64)(f))
 
@@ -454,7 +444,9 @@ static void prctls(void) {
     prctl(PR_SET_PDEATHSIG, 0, 0, 0, 0);
     check(prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0) == 50000 && prctl(PR_SET_TIMERSLACK, 1000, 0, 0, 0) == 0 && prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0) == 1000, "PR_SET_TIMERSLACK");
     check(prctl(PR_SET_TIMERSLACK, 0, 0, 0, 0) == 0 && prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0) == 50000, "timer slack 0 restores the default");
+#ifdef __aarch64__
     check(prctl(PR_SET_TAGGED_ADDR_CTRL, 1, 0, 0, 0) == 0 && prctl(PR_GET_TAGGED_ADDR_CTRL, 0, 0, 0, 0) == 1, "tagged address ABI");
+#endif
     check(prctl(PR_SET_TAGGED_ADDR_CTRL, 1 | 2, 0, 0, 0) == -EINVAL, "no MTE: EINVAL");
     check(prctl(PR_GET_SPECULATION_CTRL, 0, 0, 0, 0) == 3 && prctl(PR_SET_SPECULATION_CTRL, 0, 4, 0, 0) == 0 && prctl(PR_GET_SPECULATION_CTRL, 0, 0, 0, 0) == 5, "speculation control: store bypass");
     check(prctl(PR_SET_SPECULATION_CTRL, 0, 8, 0, 0) == 0 && prctl(PR_SET_SPECULATION_CTRL, 0, 2, 0, 0) == -EPERM && prctl(PR_GET_SPECULATION_CTRL, 0, 0, 0, 0) == 9, "force-disable sticks");
@@ -481,7 +473,9 @@ static void prctls(void) {
     child_passed(pid);
 
     check(sys(NR_personality, 0xffffffff) == 0 && sys(NR_personality, 0x0040000) == 0 && sys(NR_personality, 0xffffffff) == 0x0040000, "personality: query and set");
+#ifdef __aarch64__
     check(sys(NR_personality, 0) == 0x0040000 && sys(NR_personality, 8 /* PER_LINUX32 */) == -EINVAL, "no PER_LINUX32 on arm64");
+#endif
 
     check(sys(NR_sethostname, "zeroemu-test", 12) == 0 && sys(NR_setdomainname, "example", 7) == 0, "sethostname/setdomainname");
     char uts[65 * 6];
@@ -955,5 +949,3 @@ void __attribute__((noreturn)) cstart(void) {
     sys(NR_exit_group, cmain());
     __builtin_unreachable();
 }
-
-__asm__(".global _start\n_start:\n bl cstart\n");

@@ -27,11 +27,12 @@ Android's own `init`, system services, ART and apps run unmodified. They draw th
 the Android Emulator's GPU renderer, which zeroemu loads from the emulator package in
 your SDK, into a window on your Mac.
 
-> **Developer preview (v0.8.0).** zeroemu runs on Apple Silicon Macs only. One system
+> **Developer preview (v0.8.0).** zeroemu is for Apple Silicon Macs. One system
 > image is tested, in its 4 KB and 16 KB page-size builds: Android 16 QPR2 with Google
 > Play (`system-images;android-36.1;google_apis_playstore;arm64-v8a` and
 > `system-images;android-36.1;google_apis_playstore_ps16k;arm64-v8a`), with Android
-> Emulator 37.1.11 and 37.2.13. A Windows backend is in progress: it compiles but has never run.
+> Emulator 37.1.11 and 37.2.13. A Windows version is in progress: it
+> boots Android to the home screen on the one PC tried, and there is no download of it yet.
 > zeroemu is a developer tool, not a sandbox; read [SECURITY.md](SECURITY.md) before
 > running apps you don't trust.
 
@@ -406,6 +407,26 @@ What you see:
   it runs).
 - `ZEROEMU_BACKGROUND=1` opens the window behind your other windows, without taking focus.
 
+On Windows, which has no menu bar at the top of the screen, the bar above the phone has the
+same buttons, and its first (☰) opens a menu of everything else: every control, Location,
+Phone Frame, Window Size, Full Screen, the list of devices and Help. A right click on the
+bar or the phone's body opens it too, as does Alt+Space. The shortcuts are the Mac's letters
+with Ctrl+Shift in place of ⌘, and with Ctrl+Alt for the arrows, so that Ctrl alone stays
+Android's. Screenshots go to Pictures\Screenshots. The window is moved by the bar or the
+phone's body and resized by its sides and bottom; it can't be maximized.
+
+- **Full Screen** (F11, which leaves it too) has the phone alone on the screen. The bar comes
+  out when the pointer reaches the top edge.
+- **Choose Buttons…** in the menu says which buttons the bar has, of all the controls, and
+  **Show Buttons** (Ctrl+Shift+T) hides them all. Every device has the same.
+- `zeroemu.exe` opened from Explorer shows the [list of devices](#as-a-mac-app) that the Mac
+  app has: make one, start it, edit it, wipe its data, show its files or delete it. Closing a
+  device's window brings the list back. **Show Device List** (Ctrl+Shift+D) opens it beside a
+  running device, to start another. From a terminal, `zeroemu` boots a device, as on a Mac.
+  Devices are kept in `%LOCALAPPDATA%\zeroemu\devices`, and what zeroemu would print, opened
+  so, in `%LOCALAPPDATA%\zeroemu\zeroemu.log` (`zeroemu-2.log` for a second one at the same
+  time).
+
 ### Frames and sizes
 
 **Device > Frame** chooses the phone drawn around the screen, while the device runs: a
@@ -479,8 +500,7 @@ implements the Linux kernel ABI in Rust on the host side.
 ```
 
 The guest's instruction set always matches the host CPU, so guest code runs at native
-speed: arm64 Android on Apple Silicon, and, once the Windows backend runs, x86_64
-Android on x86_64 PCs. Guest code runs at the lowest privilege level, and every system
+speed: arm64 Android on Apple Silicon, and x86_64 Android on x86_64 Windows PCs. Guest code runs at the lowest privilege level, and every system
 call or fault leaves the VM for zeroemu. The GPU is a virtio-gpu device backed by
 the Android Emulator's renderer, so Android's graphics stack runs unmodified.
 
@@ -514,7 +534,9 @@ see [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 Not there yet:
 
-- Windows: no window, and never run. Intel Macs: no backend.
+- Windows: early. It boots to the home screen in a phone's frame, with the Mac's controls,
+  but there is no download ([docs/KNOWN-GAPS.md](docs/KNOWN-GAPS.md)).
+  Intel Macs: no backend.
 - One tested image (see above).
 - The network has no packets: VPN apps, packet capture, `ping`, IPv6 and incoming
   connections (other than `adb forward`) don't work.

@@ -160,6 +160,7 @@ impl Action {
             Action::PowerMenu => "Show the menu to power off or restart",
             Action::RotateLeft => "Turn the device to the left",
             Action::RotateRight => "Turn the device to the right",
+            Action::Screenshot if cfg!(windows) => "Save a picture of the screen to this PC",
             Action::Screenshot => "Save a picture of the screen to your Mac",
             Action::AndroidScreenshot => "Have Android take a screenshot, saved on the device",
         }
@@ -360,7 +361,6 @@ pub fn rotate_pixels(w: u32, h: u32, px: &[u8], turns: u8) -> (u32, u32, Vec<u8>
 }
 
 /// The middle `part` of a picture of w by h 4-byte pixels: (width, height, its pixels).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn middle(w: u32, h: u32, px: Vec<u8>, part: (u32, u32)) -> (u32, u32, Vec<u8>) {
     let (pw, ph) = (part.0.min(w), part.1.min(h));
     if (pw, ph) == (w, h) {
@@ -377,8 +377,14 @@ pub fn middle(w: u32, h: u32, px: Vec<u8>, part: (u32, u32)) -> (u32, u32, Vec<u
 fn save_screenshot() {
     let turns = turns();
     let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || match super::save_screenshot(turns) {
-        Ok(path) => eprintln!("zeroemu: saved a screenshot to {}", path.display()),
-        Err(e) => eprintln!("zeroemu: couldn't save a screenshot: {e}"),
+        Ok(path) => {
+            eprintln!("zeroemu: saved a screenshot to {}", path.display());
+            super::notice("Screenshot saved");
+        }
+        Err(e) => {
+            eprintln!("zeroemu: couldn't save a screenshot: {e}");
+            super::notice("The screenshot wasn't saved");
+        }
     });
 }
 

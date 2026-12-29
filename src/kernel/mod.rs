@@ -927,14 +927,118 @@ fn exit_signals() -> libc::sigset_t {
 }
 
 /// Whether those are held, which leaves it to a thread here to act on them.
-#[cfg(unix)]
 static EXIT_SIGNALS_HELD: AtomicBool = AtomicBool::new(false);
+
+/// The user is logging off, or the PC shutting down.
+#[cfg(windows)]
+static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
+
+/// Whether they are: nothing may wait for them then, nor open.
+pub fn session_ending() -> bool {
+    #[cfg(windows)]
+    return SESSION_ENDING.load(Ordering::Acquire);
+    #[cfg(not(windows))]
+    false
+}
+
+/// What Windows has instead: it calls `asked` on a thread of its own.
+#[cfg(windows)]
+mod console {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW,
+    };
+    use windows_sys::core::BOOL;
+
+    static EXIT: OnceLock<Box<dyn Fn(i32) + Send + Sync>> = OnceLock::new();
+
+    unsafe extern "system" fn asked(event: u32) -> BOOL {
+        static SAVING: AtomicBool = AtomicBool::new(false);
+        // As the signals they stand for: SIGINT, or SIGHUP for the console closing.
+        let pressed = matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT);
+        let sig = if pressed { 2 } else { 1 };
+        let again = SAVING.swap(true, Ordering::AcqRel);
+        if again && pressed {
+            super::trace::flush();
+            std::process::exit(128 + sig);
+        }
+        if !again && let Some(exit) = EXIT.get() {
+            exit(sig);
+        }
+        // Windows ends the process once this returns, except for Ctrl-C, and in about
+        // five seconds if it doesn't: time for the save, which ends the process itself.
+        while !pressed {
+            std::thread::park();
+        }
+        1
+    }
+
+    pub fn on_exit(exit: impl Fn(i32) + Send + Sync + 'static) {
+        if EXIT.set(Box::new(exit)).is_ok() {
+            unsafe { SetConsoleCtrlHandler(Some(asked), 1) };
+            std::thread::spawn(watch_session);
+        }
+    }
+
+    /// The user logging off or the PC shutting down, which a program that uses windows
+    /// at all is told of through one, not as a console event. A hidden window of its own,
+    /// so that a headless boot hears it too, and so that the device's window is free to
+    /// close while this one has Windows wait.
+    fn watch_session() {
+        let class: Vec<u16> = "zeroemu-session".encode_utf16().chain([0]).collect();
+        unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            let wc = WNDCLASSW { lpfnWndProc: Some(on_session), hInstance: module, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+            RegisterClassW(&wc);
+            let none = std::ptr::null_mut();
+            if CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, none, none, module, std::ptr::null()).is_null() {
+                eprintln!("zeroemu: /data won't be saved if you log off: {}", std::io::Error::last_os_error());
+                return;
+            }
+            let mut m: MSG = std::mem::zeroed();
+            while GetMessageW(&mut m, none, 0, 0) > 0 {
+                DispatchMessageW(&m);
+            }
+        }
+    }
+
+    unsafe extern "system" fn on_session(win: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match message {
+            WM_QUERYENDSESSION => {
+                let why: Vec<u16> = "Saving the device's data".encode_utf16().chain([0]).collect();
+                unsafe { ShutdownBlockReasonCreate(win, why.as_ptr()) };
+                1
+            }
+            // Something else stopped it.
+            WM_ENDSESSION if wp == 0 => {
+                unsafe { ShutdownBlockReasonDestroy(win) };
+                0
+            }
+            // Windows ends the process once this returns: the save does before that.
+            WM_ENDSESSION => {
+                super::SESSION_ENDING.store(true, Ordering::Release);
+                if let Some(exit) = EXIT.get() {
+                    exit(1);
+                }
+                loop {
+                    std::thread::park();
+                }
+            }
+            _ => unsafe { DefWindowProcW(win, message, wp, lp) },
+        }
+    }
+}
 
 /// Holds those signals for `start`'s thread. As `reserve_dump_signal`.
 pub fn reserve_exit_signals() {
+    EXIT_SIGNALS_HELD.store(true, Ordering::Relaxed);
     #[cfg(unix)]
     unsafe {
-        EXIT_SIGNALS_HELD.store(true, Ordering::Relaxed);
         libc::pthread_sigmask(libc::SIG_BLOCK, &exit_signals(), std::ptr::null_mut());
     }
 }
@@ -958,6 +1062,13 @@ static REBOOT_TARGET: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn reboot_target() -> Option<String> {
     REBOOT_TARGET.lock().unwrap().clone()
+}
+
+/// Why the last save of /data failed, if it did and no checkpoint has what it would have.
+static SAVE_FAILED: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn save_failure() -> Option<String> {
+    SAVE_FAILED.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 /// How many CPU cores Android is given (`set_cpus`), 0 for the host's.
@@ -1400,6 +1511,8 @@ impl Kernel {
                         eprintln!("zeroemu: {}: in use by another zeroemu; this one's /data won't be kept", p.path.display());
                         false
                     }
+                    // Opened as an app, there's no terminal to say that in.
+                    Err(e) if image.stop_if_in_use => return Err(format!("{}: {e}, so this device's /data couldn't be kept", p.path.display())),
                     Err(e) => {
                         eprintln!("zeroemu: {}: {e}; /data won't be kept", p.path.display());
                         false
@@ -1786,6 +1899,11 @@ impl Kernel {
                 }
             });
         }
+        #[cfg(windows)]
+        if EXIT_SIGNALS_HELD.load(Ordering::Relaxed) {
+            let k = self.clone();
+            console::on_exit(move |sig| k.request_exit(sig));
+        }
         #[cfg(unix)]
         {
             let k = self.clone();
@@ -1886,7 +2004,10 @@ impl Kernel {
                 }
             }
             Err(e) if checkpointed => eprintln!("zeroemu: {}: not saved: {e}; /data is kept in {}, which the next boot starts from", p.path.display(), checkpoint.as_ref().map_or(String::new(), |(c, _)| c.path().display().to_string())),
-            Err(e) => eprintln!("zeroemu: {}: not saved: {e}", p.path.display()),
+            Err(e) => {
+                eprintln!("zeroemu: {}: not saved: {e}", p.path.display());
+                *SAVE_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("{}: {e}", p.path.display()));
+            }
         }
     }
 

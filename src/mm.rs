@@ -1532,10 +1532,14 @@ impl AddressSpace {
         unsafe { std::ptr::copy_nonoverlapping(self.phys.host(frame), self.phys.host(copy), PAGE as usize) };
         self.sync_for_exec(copy, prot);
         let e = paging::user_page(copy, prot);
-        self.phys.write_pte(slot, e);
-        // Sibling threads may read it through old entries until the flush.
-        self.stale.frames.push(frame);
-        self.tlb_changed(TlbChange::CopyOnWrite, Some(page));
+        if self.phys.repoint_pte(slot, e) {
+            TlbChange::CopyOnWrite.count();
+            self.phys.free(frame);
+        } else {
+            // Sibling threads may read it through old entries until the flush.
+            self.stale.frames.push(frame);
+            self.tlb_changed(TlbChange::CopyOnWrite, Some(page));
+        }
         Ok(e)
     }
 

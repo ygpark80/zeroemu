@@ -17,8 +17,8 @@ documentation are all welcome.
 
 ## What you need
 
-- A Mac with Apple Silicon. zeroemu doesn't build for Intel Macs, and the Windows
-  build compiles but has never run.
+- A Mac with Apple Silicon. zeroemu doesn't build for Intel Macs. The Windows
+  build is cross-compiled on the Mac ([docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 - Rust 1.89 or newer ([rustup](https://rustup.rs)) and the Xcode Command Line Tools
   (`xcode-select --install`).
 - For the Android tests, the Android SDK with `emulator`, `platform-tools` and

@@ -1,13 +1,16 @@
 //! zeroemu.app (scripts/build-app.sh): started from Finder, the Dock, Launchpad or
 //! Spotlight, zeroemu has no terminal. What it would print goes to a log file, and what
 //! keeps a device from starting is said in an alert. Run from a terminal, even from
-//! inside the bundle, it behaves as it always does.
+//! inside the bundle, it behaves as it always does. zeroemu.exe opened from Explorer is
+//! the same.
 
 use std::path::{Path, PathBuf};
 
 /// Whether LaunchServices started this process from zeroemu.app: the binary is the
 /// bundle's, its parent is launchd, which a shell or a script running the bundle's
-/// binary never is, and nothing reads what it prints.
+/// binary never is, and nothing reads what it prints. On Windows, whether Explorer, or
+/// another zeroemu's `open_list`, did: a program for the console gets one of its own then,
+/// or none, where a shell shares its own.
 pub fn opened_as_app() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -17,7 +20,19 @@ pub fn opened_as_app() -> bool {
             in_bundle && unsafe { libc::getppid() == 1 && libc::isatty(2) == 0 }
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+        use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetStdHandle, STD_ERROR_HANDLE};
+        // Asked once: start_log lets the console go.
+        static APP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *APP.get_or_init(|| unsafe {
+            let mut on_it = [0; 2];
+            let alone = GetConsoleProcessList(on_it.as_mut_ptr(), 2) <= 1;
+            alone && !matches!(GetFileType(GetStdHandle(STD_ERROR_HANDLE)), FILE_TYPE_DISK | FILE_TYPE_PIPE)
+        })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     false
 }
 
@@ -37,12 +52,22 @@ fn launch_services_arg(arg: &str) -> bool {
 }
 
 /// Where the app's output goes, where Console looks for apps' logs:
-/// ~/Library/Logs/zeroemu/zeroemu.log, with the run before's beside it.
+/// ~/Library/Logs/zeroemu/zeroemu.log, with the run before's beside it. On Windows, with
+/// the devices.
 #[cfg(unix)]
 fn log_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join("Library/Logs/zeroemu/zeroemu.log"))
 }
+
+#[cfg(windows)]
+fn log_path() -> Option<PathBuf> {
+    Some(crate::data_dirs()?.0.join("zeroemu.log"))
+}
+
+/// What says that the log is this zeroemu's, while it has it.
+#[cfg(windows)]
+static LOG_LOCK: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
 
 /// Sends stdout and stderr to the log, keeping the last run's as
 /// zeroemu.previous.log. Returns the log's path, or None if it can't be written, when
@@ -62,11 +87,39 @@ pub fn start_log() -> Option<PathBuf> {
         eprintln!("zeroemu {}, opened as an app", env!("CARGO_PKG_VERSION"));
         Some(path)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        use windows_sys::Win32::System::Console::{FreeConsole, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+        // The console that came with it, an empty window, goes either way.
+        unsafe { FreeConsole() };
+        let first = log_path()?;
+        std::fs::create_dir_all(first.parent()?).ok()?;
+        // Another zeroemu may be running, and writing to its own: that one is left to it.
+        let (path, mine) = (1..100).find_map(|n| {
+            let path = if n == 1 { first.clone() } else { first.with_file_name(format!("zeroemu-{n}.log")) };
+            let was = open_lock(&path).ok()?;
+            crate::hostfile::try_lock(&was).ok()?;
+            let _ = std::fs::rename(&path, path.with_extension("previous.log"));
+            let now = open_lock(&path).ok()?;
+            crate::hostfile::try_lock(&now).ok()?;
+            Some((path, now))
+        })?;
+        *LOG_LOCK.lock().unwrap() = Some(mine);
+        let file = std::fs::OpenOptions::new().append(true).open(&path).ok()?.into_raw_handle();
+        unsafe {
+            SetStdHandle(STD_OUTPUT_HANDLE, file);
+            SetStdHandle(STD_ERROR_HANDLE, file);
+        }
+        eprintln!("zeroemu {}, opened as an app", env!("CARGO_PKG_VERSION"));
+        Some(path)
+    }
+    #[cfg(not(any(unix, windows)))]
     None
 }
 
 /// The bundle this zeroemu runs from: <x>.app, three folders up from the binary.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let bundle = exe.parent()?.parent()?.parent()?;
@@ -109,7 +162,7 @@ impl Drop for ListLock {
 /// list all the same. Err with the process id of the zeroemu that shows it already,
 /// if it said. Tries for half a second: one looking whether a list shows
 /// (`list_shown_by`) holds the lock for a moment.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn hold_list() -> Result<Option<ListLock>, Option<u32>> {
     match list_lock_path() {
         Some(path) => hold_at(&path, 10),
@@ -121,7 +174,7 @@ fn hold_at(path: &Path, tries: u32) -> Result<Option<ListLock>, Option<u32>> {
     use std::io::Write;
     let Ok(mut file) = open_lock(path) else { return Ok(None) };
     for i in 1..=tries {
-        match file.try_lock() {
+        match crate::hostfile::try_lock(&file) {
             Ok(()) => {
                 let _ = file.set_len(0).and_then(|()| write!(file, "{}", std::process::id()));
                 return Ok(Some(ListLock(file)));
@@ -143,7 +196,7 @@ pub fn list_shown_by() -> Option<Option<u32>> {
 
 fn shown_at(path: &Path) -> Option<Option<u32>> {
     let file = open_lock(path).ok()?;
-    match file.try_lock_shared() {
+    match crate::hostfile::try_lock_shared(&file) {
         Err(std::fs::TryLockError::WouldBlock) => Some(holder(path)),
         Ok(()) | Err(std::fs::TryLockError::Error(_)) => None,
     }
@@ -158,6 +211,9 @@ pub fn back_to_list() {
         Some(Some(pid)) => crate::gpu::activate_device_list(pid),
         Some(None) => {}
         None => {
+            // This one is done: the next may have its log.
+            #[cfg(windows)]
+            LOG_LOCK.lock().unwrap().take();
             if let Err(e) = open_list() {
                 eprintln!("zeroemu: the list of devices didn't open: {e}");
             }
@@ -169,6 +225,7 @@ pub fn back_to_list() {
 /// process runs one device, and this one may be running one, or be about to exit.
 /// What this one was given of HOME, the SDK's variables and ZEROEMU_*'s goes with it,
 /// as LaunchServices would give it launchd's: a test's scratch HOME and its FIFOs.
+#[cfg(not(windows))]
 pub fn open_list() -> Result<(), String> {
     let bundle = bundle().ok_or("zeroemu isn't running from zeroemu.app")?;
     let mut open = std::process::Command::new("/usr/bin/open");
@@ -190,6 +247,26 @@ pub fn open_list() -> Result<(), String> {
         Ok(s) => Err(format!("open -n {} exited with {s}", bundle.display())),
         Err(e) => Err(format!("/usr/bin/open: {e}")),
     }
+}
+
+/// The list of devices in a zeroemu of its own, as Explorer would open it: one process
+/// runs one device, and this one may be running one, or be about to exit.
+#[cfg(windows)]
+pub fn open_list() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let list = Command::new(&exe)
+        .creation_flags(DETACHED_PROCESS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", exe.display()))?;
+    // This one is in use, so it may say who comes forward next.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(list.id()) };
+    Ok(())
 }
 
 /// Why a boot of zeroemu.app ended that nobody asked to end, for an alert: None for a
@@ -256,7 +333,7 @@ mod tests {
     fn zeroemus_looking_at_once_dont_take_each_other_for_a_list() {
         let path = lock_path("look");
         let looking = open_lock(&path).unwrap();
-        looking.try_lock_shared().unwrap();
+        crate::hostfile::try_lock_shared(&looking).unwrap();
         assert_eq!(shown_at(&path), None);
         // A list starting while one looks waits the look out.
         let release = std::thread::spawn(move || {

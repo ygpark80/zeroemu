@@ -965,7 +965,7 @@ impl Kernel {
         let fp = r(X64_SC + 184);
         if fp != 0 {
             let mut mm = t.proc.mm();
-            match read_x64_fpstate(&mut mm, fp) {
+            match read_x64_fpstate(&mut mm, fp, s.fpu.len()) {
                 Ok(image) => s.fpu = image,
                 Err(_) => return self.bad_sigframe(t, frame),
             }
@@ -1009,6 +1009,9 @@ const UC_SIGCONTEXT_SS: u64 = 2;
 const UC_STRICT_RESTORE_SS: u64 = 4;
 /// `FP_XSTATE_MAGIC1` (`_fpx_sw_bytes` at FXSAVE offset 464).
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
+/// `FP_XSTATE_MAGIC2`, right after the image: whoever finds the first looks for this
+/// before trusting the size it gives.
+const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 /// AC|OF|DF|TF|SF|ZF|AF|PF|CF|RF.
 const X64_FIX_EFLAGS: u64 = (1 << 18)
     | (1 << 11)
@@ -1072,24 +1075,28 @@ fn x64_fpstate(fpu: &[u8]) -> Vec<u8> {
             image[472..480].copy_from_slice(&xfeatures);
         }
         image[480..484].copy_from_slice(&xstate.to_le_bytes());
+        image.extend(FP_XSTATE_MAGIC2.to_le_bytes());
     }
     image
 }
 
-fn read_x64_fpstate(mm: &mut crate::mm::AddressSpace, fp: u64) -> Result<Vec<u8>, i64> {
+/// `most` is the size of the state this CPU has.
+fn read_x64_fpstate(mm: &mut crate::mm::AddressSpace, fp: u64, most: usize) -> Result<Vec<u8>, i64> {
     let head = mm.read_vec(fp, 512)?;
-    if u32::from_le_bytes(head[464..468].try_into().unwrap()) != FP_XSTATE_MAGIC1 {
-        return Ok(head);
+    // What isn't whole restores the legacy part only (check_xstate_in_sigframe in
+    // arch/x86/kernel/fpu/signal.c).
+    match x64_xstate_size(&head, most) {
+        Some(n) if mm.read_u32(fp + n as u64)? == FP_XSTATE_MAGIC2 => mm.read_vec(fp, n),
+        _ => Ok(head),
     }
-    let n = u32::from_le_bytes(head[480..484].try_into().unwrap()) as usize;
-    if !(512..=8192).contains(&n) {
-        return Err(EFAULT);
-    }
-    if n == 512 {
-        Ok(head)
-    } else {
-        mm.read_vec(fp, n)
-    }
+}
+
+/// How long a frame's XSAVE image says it is, if what it says can be so: the legacy
+/// region and the header at least, and no more than the CPU has or the frame holds.
+fn x64_xstate_size(head: &[u8], most: usize) -> Option<usize> {
+    let word = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
+    let (extended, n) = (word(468) as usize, word(480) as usize);
+    (word(464) == FP_XSTATE_MAGIC1 && (512 + 64..=most.min(extended)).contains(&n)).then_some(n)
 }
 
 /// Re-arms an interrupted syscall: back up over the trap instruction and
@@ -1110,6 +1117,18 @@ fn rewind(state: &mut CpuState, regs: &SyscallRegs) {
 #[cfg(test)]
 mod x64_frame_tests {
     use super::*;
+
+    #[test]
+    fn an_xstate_size_that_cannot_be_is_not_used() {
+        let good = x64_fpstate(&[0; 832]);
+        assert_eq!(x64_xstate_size(&good, 832), Some(832));
+        assert_eq!(x64_xstate_size(&good, 576), None, "more than the CPU has");
+        for (at, v) in [(464, 0u32), (468, 512), (480, 512), (480, 575), (480, 4096)] {
+            let mut bad = good.clone();
+            bad[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            assert_eq!(x64_xstate_size(&bad, 832), None, "{v} at {at}");
+        }
+    }
 
     #[test]
     fn x64_frame_matches_the_linux_layout() {
@@ -1177,6 +1196,7 @@ mod x64_frame_tests {
             u32::from_le_bytes(stamped[480..484].try_into().unwrap()),
             832
         );
+        assert_eq!(stamped[832..], FP_XSTATE_MAGIC2.to_le_bytes());
         assert_eq!(
             u64::from_le_bytes(stamped[472..480].try_into().unwrap()),
             0x7

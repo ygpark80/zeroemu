@@ -1,4 +1,4 @@
-// Freestanding arm64 test of mapping and reading files: what the page cache and files
+// Freestanding test of mapping and reading files: what the page cache and files
 // that can leave memory must not change. Written to pass on real Linux too.
 
 typedef unsigned long u64;
@@ -42,17 +42,8 @@ typedef unsigned char u8;
 #define SIGCHLD 17
 #define EINVAL 22
 
-static inline i64 sc6(long n, long a, long b, long c, long d, long e, long f) {
-    register long x8 __asm__("x8") = n;
-    register long x0 __asm__("x0") = a;
-    register long x1 __asm__("x1") = b;
-    register long x2 __asm__("x2") = c;
-    register long x3 __asm__("x3") = d;
-    register long x4 __asm__("x4") = e;
-    register long x5 __asm__("x5") = f;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory", "cc");
-    return x0;
-}
+#include "arch.h"
+#define sc6 sys6
 #define sc(n, a, b, c) sc6(n, (long)(a), (long)(b), (long)(c), 0, 0, 0)
 
 static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
@@ -162,9 +153,6 @@ static void edges(const char *path) {
     check(sc6(NR_pread64, fd, (long)b, 3, 0, 0, 0) == 3 && b[1] == 'b', "reads as before");
     sc(NR_close, fd, 0, 0);
 }
-
-// Entry: hand the initial stack (argc, argv, envp, auxv) to C.
-__asm__(".global _start\n_start:\n mov x0, sp\n bl cstart\n");
 
 void cstart(u64 *sp) {
     find_page_size(sp);

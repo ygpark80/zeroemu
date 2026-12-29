@@ -21,13 +21,9 @@ typedef unsigned int u32;
 #define NR_getgid 176
 #define NR_getegid 177
 
-static i64 sys(i64 n, i64 a, i64 b) {
-    register i64 x8 __asm__("x8") = n;
-    register i64 x0 __asm__("x0") = a;
-    register i64 x1 __asm__("x1") = b;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory");
-    return x0;
-}
+#define ENTRY "cmain"
+#include "arch.h"
+#define sys(n, a, b) sys6(n, a, b, 0, 0, 0, 0)
 
 void cmain(u64 *sp) {
     // argc, argv and its 0, envp and its 0, then the auxiliary vector.
@@ -51,4 +47,3 @@ void cmain(u64 *sp) {
     if (sys(NR_getrlimit, 3 /* RLIMIT_STACK */, (i64)stack) == 0 && stack[0] > 8ul << 20) code |= 64;
     sys(NR_exit_group, code, 0);
 }
-__asm__(".global _start\n_start:\n mov x0, sp\n bl cmain\n");

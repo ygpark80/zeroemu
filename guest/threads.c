@@ -1,4 +1,4 @@
-// Freestanding arm64 test: more guest threads than the hypervisor has vCPUs.
+// Freestanding test: more guest threads than the hypervisor has vCPUs.
 // 200 threads block in futex waits at once and all wake; then 100 threads
 // spin in user code at once, which only ends if spinning threads give their
 // vCPUs to the ones still waiting for one.
@@ -19,17 +19,7 @@ typedef long i64;
 #define NR_membarrier 283
 #define NR_close 57
 
-static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
-    register i64 x8 __asm__("x8") = n;
-    register i64 x0 __asm__("x0") = a;
-    register i64 x1 __asm__("x1") = b;
-    register i64 x2 __asm__("x2") = c;
-    register i64 x3 __asm__("x3") = d;
-    register i64 x4 __asm__("x4") = e;
-    register i64 x5 __asm__("x5") = f;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-    return x0;
-}
+#include "arch.h"
 #define sys(...) sys6_(__VA_ARGS__, 0, 0, 0, 0, 0, 0)
 #define sys6_(n, a, b, c, d, e, f, ...) sys6(n, (i64)(a), (i64)(b), (i64)(c), (i64)(d), (i64)(e), (i64)(f))
 
@@ -48,27 +38,7 @@ static void check(int cond, const char *name) {
 #define CLONE_THREAD_FLAGS (0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000 | 0x200000)
 
 static i64 spawn(void *stack_top, void (*fn)(void *), void *arg, int *ctid) {
-    register i64 x0 __asm__("x0") = CLONE_THREAD_FLAGS;
-    register i64 x1 __asm__("x1") = (i64)stack_top;
-    register i64 x2 __asm__("x2") = 0;
-    register i64 x3 __asm__("x3") = 0;
-    register i64 x4 __asm__("x4") = (i64)ctid;
-    register i64 x8 __asm__("x8") = NR_clone;
-    register void *x19 __asm__("x19") = (void *)fn;
-    register void *x20 __asm__("x20") = arg;
-    __asm__ volatile(
-        "svc #0\n"
-        "cbnz x0, 1f\n"
-        "mov x0, x20\n"
-        "blr x19\n"
-        "mov x0, #0\n"
-        "mov x8, #93\n"
-        "svc #0\n"
-        "1:\n"
-        : "+r"(x0)
-        : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x8), "r"(x19), "r"(x20)
-        : "memory", "x30");
-    return x0;
+    return start_thread(CLONE_THREAD_FLAGS, stack_top, fn, arg, ctid);
 }
 
 static void join(volatile int *ctid) {
@@ -255,5 +225,3 @@ void __attribute__((noreturn)) cstart(void) {
     sys(NR_exit_group, cmain());
     __builtin_unreachable();
 }
-
-__asm__(".global _start\n_start:\n bl cstart\n");

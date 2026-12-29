@@ -17,6 +17,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+/// Ends a connection both ways, and wakes the threads reading and writing it.
+fn cut(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+    // Windows leaves a send that waits for the peer to read waiting. One made after the
+    // shutdown fails, so this only has to end those under way.
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        unsafe { windows_sys::Win32::System::IO::CancelIoEx(stream.as_raw_socket() as _, std::ptr::null()) };
+    }
+}
+
 /// A connect can't be cancelled, so a dropped SYN holds a thread for a minute or more,
 /// whether or not the socket's still open. Without these an app connecting to somewhere
 /// that doesn't answer could use up the host's threads, which everything needs.
@@ -463,7 +475,7 @@ impl Io {
         }
         if let Some(stream) = st.stream.clone() {
             if !st.writing {
-                let _ = stream.shutdown(Shutdown::Both); // wakes the reader
+                cut(&stream); // wakes the reader
             } else if st.sending || !st.tx.is_empty() {
                 // The writing thread could be in a host call for as long as the peer
                 // doesn't read. If it hasn't finished in time, cut it off. An idle one
@@ -473,7 +485,7 @@ impl Io {
                     let st = io.st.lock().unwrap();
                     let (_st, wait) = io.pumps.wait_timeout_while(st, limit, |st| st.writing).unwrap();
                     if wait.timed_out() {
-                        let _ = stream.shutdown(Shutdown::Both);
+                        cut(&stream);
                     }
                 });
             }
@@ -492,7 +504,7 @@ impl Io {
         // A thread sleeping in connect() on this hears now. The one making it is ignored.
         st.connecting = false;
         if let Some(stream) = &st.stream {
-            let _ = stream.shutdown(Shutdown::Both);
+            cut(&stream);
         }
         let peer = st.peer.as_ref().and_then(Weak::upgrade);
         drop(st);
@@ -550,7 +562,7 @@ impl Io {
                     let mut st = self.st.lock().unwrap();
                     st.connecting = false;
                     if st.closed {
-                        let _ = stream.shutdown(Shutdown::Both);
+                        cut(&stream);
                         return;
                     }
                     if st.nodelay {
@@ -632,7 +644,7 @@ impl Io {
                     if st.closed {
                         st.writing = false;
                         drop(st);
-                        let _ = stream.shutdown(Shutdown::Both); // wakes the reader
+                        cut(&stream); // wakes the reader
                         self.pumps.notify_all();
                         return;
                     }

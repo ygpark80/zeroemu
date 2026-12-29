@@ -27,7 +27,7 @@ is the same idea as Fuchsia's Starnix, aimed at desktop OSes.
 ```
 
 The guest ISA always matches the host CPU, so guest code runs at native speed:
-arm64 Android on Apple Silicon Macs, and, once the Windows backend runs, x86_64
+arm64 Android on Apple Silicon Macs, and x86_64
 Android on x86_64 Windows PCs. There is no backend for Windows on ARM, and none for
 Intel Macs (Hypervisor.framework's x86 interface would need one of its own).
 
@@ -36,9 +36,9 @@ Intel Macs (Hypervisor.framework's x86 interface would need one of its own).
 | Milestone | State |
 |---|---|
 | M0: kernel-less VM, static ELF, basic syscalls (macOS) | done |
-| M0: Windows Hypervisor Platform backend (x86_64) | ported to paged memory; compiles (`cargo check`), **never run on Windows** |
+| M0: Windows Hypervisor Platform backend (x86_64) | done: runs the guest tests on Windows 11 (Ryzen 5 PRO 5650U) |
 | M1: Android's own `linker64`, `toybox`, and `mksh` straight from an SDK `system.img` | done (macOS, Android 16 image) |
-| M2: demand paging, threads, futex, `fork`/`execve`/`wait4`, pipes, signals | done on macOS; x86_64 written (signal frames, TLB shootdown), untested |
+| M2: demand paging, threads, futex, `fork`/`execve`/`wait4`, pipes, signals | done (macOS, Windows) |
 | M3: binder, `servicemanager`, property service, `logd`, `init` | done (macOS) |
 | M4: SurfaceFlinger, with Android's graphics stack unmodified on a virtio-gpu device backed by the Android Emulator's gfxstream renderer | done (macOS) |
 | M5: zygote, ART, `system_server`, launcher, apps | done (macOS): Android 16's Pixel launcher in the window, and boot complete about 17 s after start on a first boot and about 12 s after that |
@@ -46,7 +46,7 @@ Intel Macs (Hypervisor.framework's x86 interface would need one of its own).
 | Network | done (macOS): Android validates the network, Chrome loads sites over HTTP, HTTPS and QUIC, and `adb forward` and `reverse` work. See [the network](#the-network) for what a network with no packets can't do |
 | Shared storage | done (macOS), as a stand-in for MediaProvider's FUSE daemon: vold mounts the emulated volume, `/sdcard` has its standard directories, `adb push`/`pull` work there, and apps get their `Android/data` directories. See [shared storage](#shared-storage) |
 | Smoothness | in progress: the renderer draws straight into the window, and one app's GL stream no longer waits on another's. See [PERFORMANCE.md](PERFORMANCE.md) |
-| Windows | no window and never run; compiles (`cargo check --target x86_64-pc-windows-msvc`) |
+| Windows | boots Android 16 to the home screen in a phone's frame, with touch, wheel, keyboard and the Mac's controls, on the one PC tried (AMD, Windows 11). What it lacks is in [KNOWN-GAPS.md](KNOWN-GAPS.md) |
 
 ## Reading the system image (M1)
 
@@ -146,6 +146,20 @@ would on a phone, and the window shows the panel turned. The renderer turns the 
 as it draws it (gfxstream's setupSubWindow rotation), and clicks are turned back onto
 the panel, as Android expects. Quit stops the device as closing the window does, so
 that `/data` is saved.
+
+On Windows the window has no frame of the system's, and no menu bar to put things in. It is
+one bitmap with transparency (src/gpu/window_windows/draw.rs): a bar with the title and
+buttons, and the phone. src/gpu/skin.rs says where each part is and what a press on it is
+for, and scales the pictures. A new frame redraws only the screen's part of it, about 2.5 ms
+at a usual size on the PC tried. The menu (menu.rs) has what the Mac's menu bar has. On the
+full screen the bitmap is the whole screen, black around the phone, with the bar drawn over
+the phone while it is out. Which buttons the bar has is in `window.ini`, beside the devices.
+
+The list of devices and the forms (list.rs, dialog.rs) are Windows' own controls. What the
+form that makes a device offers, and what is typed in it as a device's settings, is
+src/gpu/form.rs, which the Mac's list uses too. `zeroemu.exe` is a console program: one with
+a console to itself was opened from Explorer, and then it lets the console go, writes to
+its log and shows the list (src/app.rs).
 
 A phone's frame (Device > Frame) is a picture of the phone from the front, with nothing
 where its screen is, in a layer over the renderer's view (src/gpu/window_macos/frame.rs).

@@ -65,9 +65,81 @@ mod imp {
         }
     }
 
+    /// There is one: it's zeroemu that can't use it.
+    pub fn hypervisor_present() -> Result<(), String> {
+        Ok(())
+    }
+
     fn unsupported() -> String {
         "not yet supported on Windows on ARM (windows-sys 0.61 has no WHP ARM64 register names)"
             .into()
+    }
+}
+
+/// WinHvPlatform.dll's functions, looked up when the first VM is made. The library is
+/// there only on PCs with the "Windows Hypervisor Platform" feature turned on: a
+/// program linked against it doesn't start on the others, and couldn't say why.
+#[cfg(target_arch = "x86_64")]
+#[allow(non_snake_case, clippy::too_many_arguments)]
+mod api {
+    use std::ffi::c_void;
+    use std::sync::LazyLock;
+    use windows_sys::Win32::System::Hypervisor::{
+        WHV_CAPABILITY_CODE, WHV_MAP_GPA_RANGE_FLAGS, WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY_CODE,
+        WHV_REGISTER_NAME, WHV_REGISTER_VALUE, WHV_VIRTUAL_PROCESSOR_STATE_TYPE,
+    };
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::core::HRESULT;
+
+    /// `E_NOTIMPL`: what a function this Windows doesn't have returns.
+    const NOT_THERE: HRESULT = 0x8000_4001_u32 as HRESULT;
+
+    static LIBRARY: LazyLock<usize> = LazyLock::new(|| {
+        let name: Vec<u16> = "WinHvPlatform.dll\0".encode_utf16().collect();
+        // From System32 only: never a file of that name beside the program.
+        unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize }
+    });
+
+    pub fn installed() -> bool {
+        *LIBRARY != 0
+    }
+
+    macro_rules! functions {
+        ($(fn $name:ident($($arg:ident: $ty:ty),*);)*) => {$(
+            pub unsafe fn $name($($arg: $ty),*) -> HRESULT {
+                static FUNCTION: LazyLock<Option<unsafe extern "system" fn($($ty),*) -> HRESULT>> = LazyLock::new(|| {
+                    if !installed() {
+                        return None;
+                    }
+                    let f = unsafe { GetProcAddress(*LIBRARY as _, concat!(stringify!($name), "\0").as_ptr()) }?;
+                    Some(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn($($ty),*) -> HRESULT>(f) })
+                });
+                match *FUNCTION {
+                    Some(f) => unsafe { f($($arg),*) },
+                    None => NOT_THERE,
+                }
+            }
+        )*};
+    }
+
+    functions! {
+        fn WHvCancelRunVirtualProcessor(partition: WHV_PARTITION_HANDLE, vpindex: u32, flags: u32);
+        fn WHvCreatePartition(partition: *mut WHV_PARTITION_HANDLE);
+        fn WHvCreateVirtualProcessor(partition: WHV_PARTITION_HANDLE, vpindex: u32, flags: u32);
+        fn WHvDeletePartition(partition: WHV_PARTITION_HANDLE);
+        fn WHvDeleteVirtualProcessor(partition: WHV_PARTITION_HANDLE, vpindex: u32);
+        fn WHvGetCapability(capabilitycode: WHV_CAPABILITY_CODE, capabilitybuffer: *mut c_void, capabilitybuffersizeinbytes: u32, writtensizeinbytes: *mut u32);
+        fn WHvGetVirtualProcessorRegisters(partition: WHV_PARTITION_HANDLE, vpindex: u32, registernames: *const WHV_REGISTER_NAME, registercount: u32, registervalues: *mut WHV_REGISTER_VALUE);
+        fn WHvGetVirtualProcessorState(partition: WHV_PARTITION_HANDLE, vpindex: u32, statetype: WHV_VIRTUAL_PROCESSOR_STATE_TYPE, buffer: *mut c_void, buffersizeinbytes: u32, byteswritten: *mut u32);
+        fn WHvGetVirtualProcessorXsaveState(partition: WHV_PARTITION_HANDLE, vpindex: u32, buffer: *mut c_void, buffersizeinbytes: u32, byteswritten: *mut u32);
+        fn WHvMapGpaRange(partition: WHV_PARTITION_HANDLE, sourceaddress: *const c_void, guestaddress: u64, sizeinbytes: u64, flags: WHV_MAP_GPA_RANGE_FLAGS);
+        fn WHvRunVirtualProcessor(partition: WHV_PARTITION_HANDLE, vpindex: u32, exitcontext: *mut c_void, exitcontextsizeinbytes: u32);
+        fn WHvSetPartitionProperty(partition: WHV_PARTITION_HANDLE, propertycode: WHV_PARTITION_PROPERTY_CODE, propertybuffer: *const c_void, propertybuffersizeinbytes: u32);
+        fn WHvSetVirtualProcessorRegisters(partition: WHV_PARTITION_HANDLE, vpindex: u32, registernames: *const WHV_REGISTER_NAME, registercount: u32, registervalues: *const WHV_REGISTER_VALUE);
+        fn WHvSetVirtualProcessorState(partition: WHV_PARTITION_HANDLE, vpindex: u32, statetype: WHV_VIRTUAL_PROCESSOR_STATE_TYPE, buffer: *const c_void, buffersizeinbytes: u32);
+        fn WHvSetVirtualProcessorXsaveState(partition: WHV_PARTITION_HANDLE, vpindex: u32, buffer: *const c_void, buffersizeinbytes: u32);
+        fn WHvSetupPartition(partition: WHV_PARTITION_HANDLE);
+        fn WHvUnmapGpaRange(partition: WHV_PARTITION_HANDLE, guestaddress: u64, sizeinbytes: u64);
     }
 }
 
@@ -88,36 +160,37 @@ mod imp {
         WHV_X64_FP_CONTROL_STATUS_REGISTER_0, WHV_X64_FP_CONTROL_STATUS_REGISTER_0_0,
         WHV_X64_SEGMENT_REGISTER, WHV_X64_SEGMENT_REGISTER_0, WHV_X64_TABLE_REGISTER,
         WHV_X64_XMM_CONTROL_STATUS_REGISTER, WHV_X64_XMM_CONTROL_STATUS_REGISTER_0,
-        WHV_X64_XMM_CONTROL_STATUS_REGISTER_0_0, WHvCancelRunVirtualProcessor,
-        WHvCapabilityCodeHypervisorPresent, WHvCapabilityCodeProcessorFeatures,
-        WHvCapabilityCodeProcessorXsaveFeatures, WHvCreatePartition, WHvCreateVirtualProcessor,
-        WHvDeletePartition, WHvDeleteVirtualProcessor, WHvGetCapability,
-        WHvGetVirtualProcessorRegisters, WHvGetVirtualProcessorState,
-        WHvGetVirtualProcessorXsaveState, WHvMapGpaRange, WHvMapGpaRangeFlagExecute,
-        WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagWrite, WHvUnmapGpaRange,
+        WHV_X64_XMM_CONTROL_STATUS_REGISTER_0_0, WHvCapabilityCodeHypervisorPresent,
+        WHvCapabilityCodeProcessorFeatures, WHvCapabilityCodeProcessorXsaveFeatures,
+        WHvMapGpaRangeFlagExecute, WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagWrite,
         WHvPartitionPropertyCodeExceptionExitBitmap, WHvPartitionPropertyCodeExtendedVmExits,
         WHvPartitionPropertyCodeLocalApicEmulationMode, WHvPartitionPropertyCodeProcessorCount,
-        WHvPartitionPropertyCodeProcessorXsaveFeatures, WHvRunVirtualProcessor,
-        WHvRunVpExitReasonCanceled, WHvRunVpExitReasonException,
-        WHvRunVpExitReasonInvalidVpRegisterValue, WHvRunVpExitReasonMemoryAccess,
-        WHvRunVpExitReasonNone, WHvRunVpExitReasonUnrecoverableException,
-        WHvRunVpExitReasonUnsupportedFeature, WHvRunVpExitReasonX64Halt,
-        WHvRunVpExitReasonX64IoPortAccess, WHvSetPartitionProperty,
-        WHvSetVirtualProcessorRegisters, WHvSetVirtualProcessorState,
-        WHvSetVirtualProcessorXsaveState, WHvSetupPartition,
+        WHvPartitionPropertyCodeProcessorXsaveFeatures, WHvRunVpExitReasonCanceled,
+        WHvRunVpExitReasonException, WHvRunVpExitReasonInvalidVpRegisterValue,
+        WHvRunVpExitReasonMemoryAccess, WHvRunVpExitReasonNone,
+        WHvRunVpExitReasonUnrecoverableException, WHvRunVpExitReasonUnsupportedFeature,
+        WHvRunVpExitReasonX64Halt, WHvRunVpExitReasonX64IoPortAccess,
         WHvVirtualProcessorStateTypeXsaveState, WHvX64ExceptionTypeDivideErrorFault,
         WHvX64ExceptionTypeDoubleFaultAbort, WHvX64ExceptionTypeGeneralProtectionFault,
         WHvX64ExceptionTypeInvalidOpcodeFault, WHvX64ExceptionTypePageFault,
         WHvX64LocalApicEmulationModeNone, WHvX64RegisterCr0, WHvX64RegisterCr3, WHvX64RegisterCr4,
         WHvX64RegisterCs, WHvX64RegisterDs, WHvX64RegisterEfer, WHvX64RegisterEs,
         WHvX64RegisterFpControlStatus, WHvX64RegisterFpMmx0, WHvX64RegisterFs, WHvX64RegisterGdtr,
-        WHvX64RegisterGs, WHvX64RegisterIdtr, WHvX64RegisterPat, WHvX64RegisterR8,
-        WHvX64RegisterR9, WHvX64RegisterR10, WHvX64RegisterR11, WHvX64RegisterR12,
-        WHvX64RegisterR13, WHvX64RegisterR14, WHvX64RegisterR15, WHvX64RegisterRax,
-        WHvX64RegisterRbp, WHvX64RegisterRbx, WHvX64RegisterRcx, WHvX64RegisterRdi,
-        WHvX64RegisterRdx, WHvX64RegisterRflags, WHvX64RegisterRip, WHvX64RegisterRsi,
-        WHvX64RegisterRsp, WHvX64RegisterSs, WHvX64RegisterTr, WHvX64RegisterXCr0,
-        WHvX64RegisterXmm0, WHvX64RegisterXmmControlStatus,
+        WHvX64RegisterGs, WHvX64RegisterIdtr, WHvX64RegisterPat, WHvX64RegisterR8, WHvX64RegisterR9,
+        WHvX64RegisterR10, WHvX64RegisterR11, WHvX64RegisterR12, WHvX64RegisterR13,
+        WHvX64RegisterR14, WHvX64RegisterR15, WHvX64RegisterRax, WHvX64RegisterRbp,
+        WHvX64RegisterRbx, WHvX64RegisterRcx, WHvX64RegisterRdi, WHvX64RegisterRdx,
+        WHvX64RegisterRflags, WHvX64RegisterRip, WHvX64RegisterRsi, WHvX64RegisterRsp,
+        WHvX64RegisterSs, WHvX64RegisterTr, WHvX64RegisterXCr0, WHvX64RegisterXmm0,
+        WHvX64RegisterXmmControlStatus,
+    };
+    use super::api::{
+        WHvCancelRunVirtualProcessor, WHvCreatePartition, WHvCreateVirtualProcessor,
+        WHvDeletePartition, WHvDeleteVirtualProcessor, WHvGetCapability,
+        WHvGetVirtualProcessorRegisters, WHvGetVirtualProcessorState,
+        WHvGetVirtualProcessorXsaveState, WHvMapGpaRange, WHvRunVirtualProcessor,
+        WHvSetPartitionProperty, WHvSetVirtualProcessorRegisters, WHvSetVirtualProcessorState,
+        WHvSetVirtualProcessorXsaveState, WHvSetupPartition, WHvUnmapGpaRange,
     };
 
     /// `WHV_EXTENDED_VM_EXITS` on x64 is Cpuid, Msr, then ExceptionExit.
@@ -249,6 +322,26 @@ mod imp {
         xcr0: Option<u64>,
         /// Host reports `RdWrFsGsSupport`. CR4.FSGSBASE is not set otherwise.
         fsgsbase: bool,
+    }
+
+    impl Shared {
+        /// Has every vCPU reload CR3 before it next enters the guest, and waits for those
+        /// in it to leave. The caller's own isn't in it.
+        fn flush_every_vcpu(&self) {
+            // SeqCst pairs with the entry check in run(); see there.
+            let generation = self.tlb_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            for (i, slot) in self.slots.iter().enumerate() {
+                if !slot.alive.load(Ordering::Acquire) {
+                    continue;
+                }
+                while slot.in_guest.load(Ordering::SeqCst)
+                    && slot.seen.load(Ordering::Acquire) < generation
+                {
+                    let _ = unsafe { WHvCancelRunVirtualProcessor(self.handle, i as u32, 0) };
+                    std::thread::yield_now();
+                }
+            }
+        }
     }
 
     impl Drop for Shared {
@@ -400,6 +493,18 @@ mod imp {
         fn max_vcpus(&self) -> usize {
             self.shared.slots.len()
         }
+
+        // An x86_64 CPU looks a page up again when its cached translation doesn't allow
+        // a write, before it faults: a thread can write the new frame and still read the
+        // old one, once, through what it had cached. Linux unmaps the page and flushes
+        // first for the same reason (wp_page_copy in mm/memory.c).
+        fn unmap_to_remap(&self) -> bool {
+            true
+        }
+
+        fn flush_every_vcpu(&self) {
+            self.shared.flush_every_vcpu();
+        }
     }
 
     fn fill_kernel_page(va: u64, host: *mut u8) {
@@ -429,7 +534,10 @@ mod imp {
         }
     }
 
-    fn hypervisor_present() -> Result<(), String> {
+    pub fn hypervisor_present() -> Result<(), String> {
+        if !super::api::installed() {
+            return Err("this PC doesn't have the \"Windows Hypervisor Platform\" feature turned on".into());
+        }
         let mut cap = WHV_CAPABILITY::default();
         let hr = unsafe {
             WHvGetCapability(
@@ -443,7 +551,7 @@ mod imp {
         if present {
             Ok(())
         } else {
-            Err("Windows Hypervisor Platform is not available. Enable \"Windows Hypervisor Platform\" in Windows Features.".into())
+            Err("Windows's hypervisor isn't running: virtualization is off in the PC's firmware, or Windows hasn't restarted since \"Windows Hypervisor Platform\" was turned on".into())
         }
     }
 
@@ -537,8 +645,9 @@ mod imp {
         code: i32,
         property: WHV_PARTITION_PROPERTY,
     ) -> Result<(), String> {
+        let what = format!("WHvSetPartitionProperty({code:#x})");
         // The Microsoft long-mode sample passes the whole property union.
-        ok("WHvSetPartitionProperty", unsafe {
+        ok(&what, unsafe {
             WHvSetPartitionProperty(
                 handle,
                 code,
@@ -576,7 +685,8 @@ mod imp {
 
     enum Stop {
         Leave(Exit),
-        /// `WHvCancelRunVirtualProcessor` (TLB shootdown or kick).
+        /// `WHvCancelRunVirtualProcessor` (TLB shootdown or kick), or an instruction to
+        /// run again.
         Canceled,
     }
 
@@ -890,7 +1000,8 @@ mod imp {
             if base == 0 || gpa.checked_add(8)? > PHYS_MAX {
                 return None;
             }
-            Some(unsafe { ((base + gpa) as *const u64).read() })
+            // Atomic, as other threads change page tables meanwhile. They are 8-aligned.
+            Some(unsafe { AtomicU64::from_ptr((base + gpa) as *mut u64) }.load(Ordering::Acquire))
         }
 
         /// 4-level walk of the current CR3. Large pages are accepted; this
@@ -919,15 +1030,17 @@ mod imp {
             Some(table | (va & 0xfff))
         }
 
-        fn insn_at(&self, rip: u64, ex: &WHV_VP_EXCEPTION_CONTEXT) -> [u8; 2] {
+        /// None if the page has gone since, which a sibling's copy-on-write does for a
+        /// moment (Phys::repoint_pte).
+        fn insn_at(&self, rip: u64, ex: &WHV_VP_EXCEPTION_CONTEXT) -> Option<[u8; 2]> {
             if let Some(bytes) = self.guest_bytes(rip, 2) {
-                return [bytes[0], bytes[1]];
+                return Some([bytes[0], bytes[1]]);
             }
             let n = (ex.InstructionByteCount as usize).min(ex.InstructionBytes.len());
             if n >= 2 {
-                [ex.InstructionBytes[0], ex.InstructionBytes[1]]
+                Some([ex.InstructionBytes[0], ex.InstructionBytes[1]])
             } else {
-                [0, 0]
+                None
             }
         }
 
@@ -957,51 +1070,52 @@ mod imp {
             Some(out)
         }
 
-        fn on_exception(&self, exit: &AlignedExit) -> Exit {
+        /// None to run the instruction again.
+        fn on_exception(&self, exit: &AlignedExit) -> Option<Exit> {
             let rip = exit.context.VpContext.Rip;
             let ex = unsafe { exit.context.Anonymous.VpException };
             let cpl = unsafe { exit.context.VpContext.ExecutionState.AsUINT16 } & 3;
             if ex.ExceptionType == WHvX64ExceptionTypeInvalidOpcodeFault as u8
-                && x86::is_syscall(&self.insn_at(rip, &ex))
+                && x86::is_syscall(&self.insn_at(rip, &ex)?)
             {
                 let Some(next) = rip.checked_add(2) else {
-                    return fault(rip, 0, "syscall at the top of the address space");
+                    return Some(fault(rip, 0, "syscall at the top of the address space"));
                 };
                 let mut regs = RegList::new();
                 regs.push(WHvX64RegisterRip, bits(next));
                 must("WHvSetVirtualProcessorRegisters", self.set_regs(&regs));
-                return Exit::Syscall;
+                return Some(Exit::Syscall);
             }
             if ex.ExceptionType == WHvX64ExceptionTypePageFault as u8 {
                 let addr = ex.ExceptionParameter;
                 // User #PF (CPL 3 and the error-code U/S bit). Resuming
                 // re-executes the faulting instruction, so RIP stays put.
                 if cpl == 3 && x86::pf_user(ex.ErrorCode) {
-                    return Exit::PageFault {
+                    return Some(Exit::PageFault {
                         pc: rip,
                         addr,
                         write: x86::pf_write(ex.ErrorCode),
                         exec: x86::pf_exec(ex.ErrorCode),
-                    };
+                    });
                 }
-                return fault(
+                return Some(fault(
                     rip,
                     addr,
                     &format!(
                         "supervisor #PF cpl={cpl} error={:#x} cr2={addr:#x}",
                         ex.ErrorCode
                     ),
-                );
+                ));
             }
             // #AC: alignment checking, which a program can turn on for itself.
             if ex.ExceptionType == 17 {
-                return Exit::Alignment { pc: rip, addr: 0 };
+                return Some(Exit::Alignment { pc: rip, addr: 0 });
             }
-            fault(
+            Some(fault(
                 rip,
                 0,
                 &describe(ex.ExceptionType, ex.ErrorCode, ex.ExceptionParameter),
-            )
+            ))
         }
 
         fn run_once(&self) -> Stop {
@@ -1031,7 +1145,7 @@ mod imp {
             match exit.context.ExitReason {
                 WHvRunVpExitReasonCanceled => Stop::Canceled,
                 WHvRunVpExitReasonNone => Stop::Canceled,
-                WHvRunVpExitReasonException => Stop::Leave(self.on_exception(&exit)),
+                WHvRunVpExitReasonException => self.on_exception(&exit).map_or(Stop::Canceled, Stop::Leave),
                 _ => Stop::Leave(unexpected(&exit.context)),
             }
         }
@@ -1113,20 +1227,7 @@ mod imp {
         }
 
         fn flush_tlb(&mut self) {
-            // SeqCst pairs with the entry check in run(); see there.
-            let generation = self.shared.tlb_gen.fetch_add(1, Ordering::SeqCst) + 1;
-            for (i, slot) in self.shared.slots.iter().enumerate() {
-                if i == self.index as usize || !slot.alive.load(Ordering::Acquire) {
-                    continue;
-                }
-                while slot.in_guest.load(Ordering::SeqCst)
-                    && slot.seen.load(Ordering::Acquire) < generation
-                {
-                    let _ =
-                        unsafe { WHvCancelRunVirtualProcessor(self.shared.handle, i as u32, 0) };
-                    std::thread::yield_now();
-                }
-            }
+            self.shared.flush_every_vcpu();
         }
 
         fn kicker(&self) -> Arc<dyn Kick> {
@@ -1320,4 +1421,4 @@ mod imp {
     }
 }
 
-pub use imp::Whp;
+pub use imp::{Whp, hypervisor_present};

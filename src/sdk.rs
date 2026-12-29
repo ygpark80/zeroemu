@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const TESTED_LEVEL: &str = "android-36.1";
 pub const TESTED_TAG: &str = "google_apis_playstore";
 /// The Android Emulator releases whose renderers zeroemu is tested with.
-pub const TESTED_EMULATORS: &[&str] = &["37.1", "37.2"];
+pub const TESTED_EMULATORS: &[&str] = if cfg!(windows) { &["37.3"] } else { &["37.1", "37.2"] };
 
 /// The Android ABI whose images run on this host's CPU.
 pub fn host_abi() -> &'static str {
@@ -95,7 +95,7 @@ pub fn missing(sdk: Option<&Sdk>) -> crate::Problem {
         ),
         // zeroemu.app gets launchd's environment, not a shell's: ANDROID_HOME set in
         // ~/.zshrc never reaches it, but a link at the default location does.
-        _ if crate::app::opened_as_app() => {
+        _ if cfg!(target_os = "macos") && crate::app::opened_as_app() => {
             let root = default_root_shown();
             crate::Problem::new(
                 format!("no Android SDK in {root}, where zeroemu.app looks: it doesn't see a shell's ANDROID_HOME"),
@@ -686,6 +686,11 @@ mod tests {
 
     #[test]
     fn emulator_versions() {
+        if cfg!(windows) {
+            assert!(emulator_tested("37.3.10") && !emulator_tested("37.1.11"));
+            assert_eq!(tested_emulators_shown(), "37.3.x");
+            return;
+        }
         assert!(emulator_tested("37.1.11"));
         assert!(emulator_tested("37.1"));
         assert!(emulator_tested("37.2.13"));

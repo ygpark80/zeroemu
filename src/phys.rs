@@ -516,7 +516,23 @@ impl PhysMem {
     /// architecture they could otherwise see the entry before the frame's contents.
     pub fn write_pte(&self, gpa: u64, value: u64) {
         std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-        self.write_u64(gpa, value);
+        self.store_pte(gpa, value);
+    }
+
+    fn store_pte(&self, gpa: u64, value: u64) {
+        unsafe { std::sync::atomic::AtomicU64::from_ptr(self.host(gpa) as *mut u64) }.store(value, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Points an entry in use at another frame, and says whether every vCPU has let go of
+    /// the old one. If not, that takes the flush the caller still owes.
+    pub fn repoint_pte(&self, gpa: u64, value: u64) -> bool {
+        let first = self.hv.unmap_to_remap();
+        if first {
+            self.store_pte(gpa, 0);
+            self.hv.flush_every_vcpu();
+        }
+        self.write_pte(gpa, value);
+        first
     }
 
     pub fn write_u64(&self, gpa: u64, v: u64) {
