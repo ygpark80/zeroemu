@@ -5,12 +5,22 @@ Emulator. [INTERNALS.md](INTERNALS.md) says how each part works.
 
 ## Platforms and images
 
-- Only Apple Silicon Macs run zeroemu. Intel Macs have no backend.
-- Windows has no window and has never run. The Windows Hypervisor Platform backend
-  (x86_64) compiles (`cargo check --target x86_64-pc-windows-msvc`), and the x86_64 side
-  of processes and threads (signal frames, TLB shootdown) is written but untested. There
-  is no backend for Windows on ARM.
-- On Windows, nothing saves `/data` on Ctrl-C or when the console closes.
+- Intel Macs have no backend, nor does Windows on ARM.
+- Windows is early. It has run on one PC (AMD, Windows 11), with
+  `system-images;android-36.1;google_apis_playstore;x86_64` and Android Emulator 37.3.10.
+  - The bar's buttons can be chosen, but not put in another order.
+  - The list of devices and its form are always light, whatever Windows' colours, and don't
+    change size when they are moved to a screen of another density.
+  - Its bar's buttons are drawn by zeroemu, and screen readers don't see them. The menu,
+    which has all they do, is Windows' own (Alt+Space).
+  - Each frame is read back from the renderer and scaled on the CPU: the Windows renderer
+    doesn't export what zeroemu uses on macOS to have it draw into the window.
+  - A system call costs about 5 µs there, as each one leaves the VM through the Windows
+    Hypervisor Platform, so work with many of them is slower than on a Mac.
+  - The renderer uses the PC's own OpenGL. Its ANGLE mode (`ANDROID_EGL_ON_EGL=1`) crashed
+    in Direct3D 11 as Android's screen came up.
+- Images without minigbm, such as `system-images;android-36;default;x86_64`, start but never
+  show a screen: their graphics need the Android Emulator's own address-space device.
 - One system image is tested, in its 4 KB and 16 KB page-size builds:
   `system-images;android-36.1;google_apis_playstore;arm64-v8a` and
   `system-images;android-36.1;google_apis_playstore_ps16k;arm64-v8a` (Android 16 QPR2
@@ -89,7 +99,8 @@ Emulator. [INTERNALS.md](INTERNALS.md) says how each part works.
 - Device > Location's GPS reports no height (altitude 0 everywhere), and a route at one
   speed all the way round, its corners too. The satellites Android lists are made up
   by the image's GNSS HAL from the count zeroemu sends.
-- Quitting during a logout cancels the logout: zeroemu first saves `/data`, then exits.
+- On a Mac, quitting during a logout cancels the logout: zeroemu first saves `/data`, then
+  exits. Windows waits for the save.
 - Restart, in Android's power menu or from `adb reboot`, stops zeroemu as Power off does,
   after saving `/data`, rather than starting Android again.
 - On a MacBook keyboard, F1 (Home) and F2 (recent apps) need Fn held, unless the keys are

@@ -1,10 +1,16 @@
-Developer preview. zeroemu runs on Apple Silicon Macs only, and one system image is
-tested, in its 4 KB and 16 KB page-size builds:
+Developer preview. zeroemu runs on Apple Silicon Macs, and one system image is
+tested there, in its 4 KB and 16 KB page-size builds:
 `system-images;android-36.1;google_apis_playstore;arm64-v8a` and
 `system-images;android-36.1;google_apis_playstore_ps16k;arm64-v8a` (Android 16 QPR2
 with Google Play), with Android Emulator 37.1.11 and 37.2.13. Android 17's
 (`system-images;android-37.2;google_apis_playstore_ps16k;arm64-v8a`) boots too, with less
 testing. The README says what works and what doesn't.
+
+**Windows, an early preview:** [the zip](https://github.com/@REPO@/releases/download/@TAG@/zeroemu-@VERSION@-x86_64-pc-windows.zip)
+holds `zeroemu.exe`, for 64-bit Intel and AMD PCs. It has been tried on one PC (AMD,
+Windows 11) and isn't signed. [The Windows guide](https://github.com/@REPO@/blob/@TAG@/docs/WINDOWS.md)
+says what to turn on and install first, and what to do when Windows blocks it. Please say
+how it goes on yours.
 
 Install the Mac app with Homebrew, then open `zeroemu.app` from Applications:
 

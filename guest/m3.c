@@ -1,4 +1,4 @@
-// Freestanding arm64 test of zeroemu's IPC layer (no libc): eventfd, epoll,
+// Freestanding test of zeroemu's IPC layer (no libc): eventfd, epoll,
 // timerfd, signalfd, and AF_UNIX sockets (socketpair, named stream servers,
 // seqpacket, datagrams, SCM_RIGHTS, SCM_CREDENTIALS, SO_PEERCRED). Exits with
 // the failure count.
@@ -42,17 +42,7 @@ typedef unsigned int u32;
 #define NR_wait4 260
 #define NR_prlimit64 261
 
-static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
-    register i64 x8 __asm__("x8") = n;
-    register i64 x0 __asm__("x0") = a;
-    register i64 x1 __asm__("x1") = b;
-    register i64 x2 __asm__("x2") = c;
-    register i64 x3 __asm__("x3") = d;
-    register i64 x4 __asm__("x4") = e;
-    register i64 x5 __asm__("x5") = f;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-    return x0;
-}
+#include "arch.h"
 #define sys(n, ...) sys6_(n, __VA_ARGS__, 0, 0, 0, 0, 0, 0)
 #define sys6_(n, a, b, c, d, e, f, ...) sys6(n, (i64)(a), (i64)(b), (i64)(c), (i64)(d), (i64)(e), (i64)(f))
 
@@ -323,7 +313,11 @@ int cmain(void) {
     // ART flushes caches over its read-only JIT code view: cache
     // maintenance on a page never touched faults as a read, not a write.
     char *code = (char *)sys(NR_mmap, 0, 4096, 5 /* PROT_READ|PROT_EXEC */, 0x22, -1, 0);
+#ifdef __aarch64__
     __asm__ volatile("dc cvau, %0\n dsb ish\n ic ivau, %0\n dsb ish\n isb" : : "r"(code + 0x3c0) : "memory");
+#else
+    __asm__ volatile("clflush (%0)" : : "r"(code + 0x3c0) : "memory");
+#endif
     check((i64)code > 0, "cache maintenance on read-only code does not fault");
 
     puts_(failures ? "SOME CHECKS FAILED\n" : "all checks passed\n");
@@ -334,5 +328,3 @@ void __attribute__((noreturn)) cstart(void) {
     sys(NR_exit_group, cmain());
     __builtin_unreachable();
 }
-
-__asm__(".global _start\n_start:\n bl cstart\n");

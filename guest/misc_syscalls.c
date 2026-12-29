@@ -1,4 +1,4 @@
-// Freestanding arm64 test of zeroemu's msync, mlock family, mincore, sendfile,
+// Freestanding test of zeroemu's msync, mlock family, mincore, sendfile,
 // copy_file_range and the quota and module stubs.
 
 typedef unsigned long u64;
@@ -43,17 +43,7 @@ typedef unsigned int u32;
 #define ENOMEM 12
 #define ESRCH 3
 
-static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
-    register i64 x8 __asm__("x8") = n;
-    register i64 x0 __asm__("x0") = a;
-    register i64 x1 __asm__("x1") = b;
-    register i64 x2 __asm__("x2") = c;
-    register i64 x3 __asm__("x3") = d;
-    register i64 x4 __asm__("x4") = e;
-    register i64 x5 __asm__("x5") = f;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-    return x0;
-}
+#include "arch.h"
 #define sys(...) sys6_(__VA_ARGS__, 0, 0, 0, 0, 0, 0)
 #define sys6_(n, a, b, c, d, e, f, ...) sys6(n, (i64)(a), (i64)(b), (i64)(c), (i64)(d), (i64)(e), (i64)(f))
 
@@ -260,6 +250,3 @@ void __attribute__((noreturn)) cstart(u64 *sp) {
     sys(NR_exit_group, cmain());
     __builtin_unreachable();
 }
-
-// Entry: hand the initial stack (argc, argv, envp, auxv) to C.
-__asm__(".global _start\n_start:\n mov x0, sp\n bl cstart\n");

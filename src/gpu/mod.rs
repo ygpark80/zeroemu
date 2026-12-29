@@ -13,10 +13,14 @@ use std::time::{Duration, Instant};
 
 pub mod controls;
 pub(crate) mod fake;
+#[cfg(any(target_os = "macos", windows))]
+mod form;
 pub mod frames;
 mod gfxstream;
 #[cfg(target_os = "macos")]
 mod reattach;
+#[cfg(any(windows, test))]
+mod skin;
 #[cfg(target_os = "macos")]
 mod window_macos;
 #[cfg(windows)]
@@ -33,6 +37,12 @@ pub fn save_shown_frame(path: &str) -> std::io::Result<()> {
     let Some((w, h, pixels)) = window::shown_frame() else {
         return Err(std::io::Error::other("no frame yet"));
     };
+    write_bmp(path, w, h, &pixels)
+}
+
+/// Writes top-down B, G, R, A rows as a BMP file.
+#[cfg(any(target_os = "macos", windows))]
+fn write_bmp(path: &str, w: u32, h: u32, pixels: &[u8]) -> std::io::Result<()> {
     let size = pixels.len() as u32;
     let mut bmp = Vec::with_capacity(54 + pixels.len());
     bmp.extend_from_slice(b"BM");
@@ -60,35 +70,35 @@ pub fn save_shown_frame(_path: &str) -> std::io::Result<()> {
 /// Resizes the window's content to `w` x `h` points, as a user dragging its edge
 /// would (for tests: ZEROEMU_INPUT_FIFO's `resize`).
 pub fn resize_window(w: f64, h: f64) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     window::resize(w, h);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (w, h);
 }
 
 /// `f` runs when the user closes the window or quits. It is called on the UI thread,
 /// or on the caller's if the user quit before this was called.
 pub fn on_window_closed(f: Box<dyn Fn() + Send + Sync>) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     window::on_closed(f);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     drop(f);
 }
 
 /// zeroemu.app's list of devices, until one is chosen to boot (its id), or None when
 /// the list is closed or zeroemu quits. Main thread.
 pub fn choose_device() -> Option<String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     return window::list::choose();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     None
 }
 
 /// Whether zeroemu's windows stay behind the user's (ZEROEMU_BACKGROUND).
 pub fn in_background() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     return window::background();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     false
 }
 
@@ -97,31 +107,35 @@ pub fn activate_device_list(pid: u32) {
     if !window::background() {
         window::activate_pid(pid);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    if !window::background() {
+        window::activate_list(pid);
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = pid;
 }
 
 /// ZEROEMU_LIST_SNAPSHOT: the list and its form, drawn into PNGs in `dir` unshown.
 pub fn snapshot_list(dir: &std::path::Path) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     return window::list::snapshot(dir);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     Err(format!("{}: there's no list of devices on this system", dir.display()))
 }
 
 /// Whether the device stopped because Quit was chosen, rather than its window closed.
 pub fn quit_chosen() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     return window::quit_chosen();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     false
 }
 
 /// The device's name, for its window's title.
 pub fn set_title(name: &str) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     window::set_title(name);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = name;
 }
 
@@ -133,7 +147,11 @@ pub fn alert_failure(title: &str, why: &str, log: Option<&std::path::Path>) {
     if !window::background() && window::alert(title, why, log.is_some()) && let Some(log) = log {
         window::open_file(log);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    if !window::background() && window::alert(title, why, log.is_some()) && let Some(log) = log {
+        window::visit(&log.to_string_lossy());
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (title, why, log);
 }
 
@@ -141,7 +159,7 @@ pub fn alert_failure(title: &str, why: &str, log: Option<&std::path::Path>) {
 /// otherwise just vanish. The first panic's thread shows the alert; another's waits
 /// for that one to exit.
 pub fn alert_crash(log: Option<&std::path::Path>) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if window::background() {
@@ -154,17 +172,22 @@ pub fn alert_crash(log: Option<&std::path::Path>) {
         }
         let text = "A bug in zeroemu stopped it, and /data wasn't saved: what changed since this boot started is lost. \
                     The log says where the bug is; a report at github.com/zeroemu/zeroemu/issues with it helps.";
+        #[cfg(target_os = "macos")]
         if window::alert_any_thread("zeroemu stopped", text, log.is_some()) && let Some(log) = log {
             window::open_file(log);
         }
+        #[cfg(windows)]
+        if window::alert("zeroemu stopped", text, log.is_some()) && let Some(log) = log {
+            window::visit(&log.to_string_lossy());
+        }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = log;
 }
 
 /// The device was turned (controls::turns): the window shows it so.
 fn turned() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     window::turned();
 }
 
@@ -175,13 +198,13 @@ pub fn set_look(look: frames::Look) {
     if let Some(cutout) = frames::cutout() {
         crate::kernel::vsock::set_cutout(cutout);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     window::look_changed();
 }
 
 /// Saves the screen, or the part of it that the frame has, turned upright for a device
-/// turned `turns` times, as a PNG where the Mac keeps screenshots. Returns where.
-#[cfg(target_os = "macos")]
+/// turned `turns` times, as a PNG where the computer keeps screenshots. Returns where.
+#[cfg(any(target_os = "macos", windows))]
 fn save_screenshot(turns: u8) -> std::io::Result<std::path::PathBuf> {
     let Some((w, h, pixels)) = window::shown_frame() else {
         return Err(std::io::Error::other("there's nothing on the screen yet"));
@@ -191,10 +214,8 @@ fn save_screenshot(turns: u8) -> std::io::Result<std::path::PathBuf> {
     // ZEROEMU_SCREENSHOTS=<dir>: somewhere else, for tests.
     let folder = std::env::var_os("ZEROEMU_SCREENSHOTS").map(std::path::PathBuf::from).unwrap_or_else(window::screenshot_folder);
     // As the Mac names its own, so they sort among them: "... 2026-11-19 at 10.15.32".
-    let mut t: libc::tm = unsafe { std::mem::zeroed() };
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    unsafe { libc::localtime_r(&now, &mut t) };
-    let stamp = format!("{}-{:02}-{:02} at {:02}.{:02}.{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+    let t = local_time();
+    let stamp = format!("{}-{:02}-{:02} at {:02}.{:02}.{:02}", t[0], t[1], t[2], t[3], t[4], t[5]);
     // One at a time from naming to renaming: two in the same second get two names.
     static SAVING: Mutex<()> = Mutex::new(());
     let _one = SAVING.lock().unwrap_or_else(|p| p.into_inner());
@@ -219,9 +240,31 @@ fn save_screenshot(turns: u8) -> std::io::Result<std::path::PathBuf> {
     Ok(path)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn save_screenshot(_turns: u8) -> std::io::Result<std::path::PathBuf> {
-    Err(std::io::Error::other("screenshots need the macOS window"))
+    Err(std::io::Error::other("no window on this host"))
+}
+
+/// The user's clock: year, month, day, hour, minute, second.
+#[cfg(target_os = "macos")]
+fn local_time() -> [i32; 6] {
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    unsafe { libc::localtime_r(&now, &mut t) };
+    [t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec]
+}
+
+#[cfg(windows)]
+fn local_time() -> [i32; 6] {
+    let mut t = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond].map(i32::from)
+}
+
+/// Tells the user of something done, where the window has a place for it.
+fn notice(_text: &str) {
+    #[cfg(windows)]
+    window::notice(_text);
 }
 
 /// A test FIFO line for the device controls (ZEROEMU_INPUT_FIFO, src/kernel/evdev.rs):
@@ -752,8 +795,13 @@ fn screenshot() {
             Err(e) => eprintln!("zeroemu: screencapture: {e}"),
         }
     }
+    // What the window was given: it may be on no screen, as over ssh.
     #[cfg(not(target_os = "macos"))]
     {
-        eprintln!("zeroemu: screencapture is macOS-only");
+        let path = std::env::temp_dir().join("zeroemu-gpu-selftest.bmp");
+        match save_shown_frame(&path.to_string_lossy()) {
+            Ok(()) => eprintln!("zeroemu: wrote {}", path.display()),
+            Err(e) => eprintln!("zeroemu: {}: {e}", path.display()),
+        }
     }
 }

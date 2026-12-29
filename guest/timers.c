@@ -1,4 +1,4 @@
-// Freestanding arm64 test of zeroemu's POSIX timers and interval timers:
+// Freestanding test of zeroemu's POSIX timers and interval timers:
 // expiry signals with their siginfo, periodic timers and overruns, thread
 // targets, deletion, and what fork and exec do to them.
 
@@ -39,17 +39,7 @@ typedef long i64;
 #define SI_TKILL (-6)
 #define SI_KERNEL 0x80
 
-static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
-    register i64 x8 __asm__("x8") = n;
-    register i64 x0 __asm__("x0") = a;
-    register i64 x1 __asm__("x1") = b;
-    register i64 x2 __asm__("x2") = c;
-    register i64 x3 __asm__("x3") = d;
-    register i64 x4 __asm__("x4") = e;
-    register i64 x5 __asm__("x5") = f;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-    return x0;
-}
+#include "arch.h"
 #define sys(...) sys6_(__VA_ARGS__, 0, 0, 0, 0, 0, 0)
 #define sys6_(n, a, b, c, d, e, f, ...) sys6(n, (i64)(a), (i64)(b), (i64)(c), (i64)(d), (i64)(e), (i64)(f))
 
@@ -118,27 +108,7 @@ static void helper(void *arg) {
 
 #define CLONE_THREAD_FLAGS (0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000 | 0x200000)
 static i64 spawn(void *stack_top, void (*fn)(void *), void *arg, int *ctid) {
-    register i64 x0 __asm__("x0") = CLONE_THREAD_FLAGS;
-    register i64 x1 __asm__("x1") = (i64)stack_top;
-    register i64 x2 __asm__("x2") = 0;
-    register i64 x3 __asm__("x3") = 0;
-    register i64 x4 __asm__("x4") = (i64)ctid;
-    register i64 x8 __asm__("x8") = NR_clone;
-    register void *x19 __asm__("x19") = (void *)fn;
-    register void *x20 __asm__("x20") = arg;
-    __asm__ volatile(
-        "svc #0\n"
-        "cbnz x0, 1f\n"
-        "mov x0, x20\n"
-        "blr x19\n"
-        "mov x0, #0\n"
-        "mov x8, #93\n"
-        "svc #0\n"
-        "1:\n"
-        : "+r"(x0)
-        : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x8), "r"(x19), "r"(x20)
-        : "memory", "x30");
-    return x0;
+    return start_thread(CLONE_THREAD_FLAGS, stack_top, fn, arg, ctid);
 }
 
 static int wait_status(i64 pid) {
@@ -211,9 +181,18 @@ static int run(void) {
     u64 set = bit(SIGRT);
     char info[128];
     check(sys(NR_rt_sigtimedwait, &set, info, ts, 8) == SIGRT && *(int *)(info + 8) == SI_TIMER, "a blocked expiry is pending");
-    // The next one, sent once the first was taken, counts what piled up.
-    check(sys(NR_rt_sigtimedwait, &set, info, ts, 8) == SIGRT && *(int *)(info + 20) >= 1, "the next expiry reports overruns in si_overrun");
-    check(sys(NR_timer_getoverrun, id) >= 1, "and timer_getoverrun agrees");
+    // The next one, sent once the first was taken, counts what piled up. Another try
+    // where one more expiry comes between taking it and asking.
+    int piled_up = 0, agrees = 0;
+    for (int i = 0; i < 5 && !agrees; i++) {
+        if (i) sleep_ms(10);
+        i64 took = sys(NR_rt_sigtimedwait, &set, info, ts, 8), count = sys(NR_timer_getoverrun, id);
+        if (took != SIGRT || *(int *)(info + 20) < 1) continue;
+        piled_up = 1;
+        agrees = count == *(int *)(info + 20);
+    }
+    check(piled_up, "the next expiry reports overruns in si_overrun");
+    check(agrees, "and timer_getoverrun agrees");
     sys(NR_timer_settime, id, 0, &off, 0);
     sleep_ms(10);
     i64 nowait[2] = {0, 0};
@@ -305,5 +284,3 @@ void __attribute__((noreturn)) cstart(void) {
     sys(NR_exit_group, run());
     __builtin_unreachable();
 }
-
-__asm__(".global _start\n_start:\n bl cstart\n");

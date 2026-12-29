@@ -386,6 +386,14 @@ pub trait Hypervisor: Send + Sync {
     fn create_vcpu(&self, root: PageTableRoot, state: &CpuState) -> Result<Box<dyn Vcpu>, String>;
     /// Upper bound on simultaneously existing vCPUs.
     fn max_vcpus(&self) -> usize;
+    /// Whether a page that threads are using must be unmapped, and `flush_every_vcpu`
+    /// called, before its entry points at another frame.
+    fn unmap_to_remap(&self) -> bool {
+        false
+    }
+    /// No vCPU uses a translation cached before this call once it returns. For a caller
+    /// that isn't in the guest itself.
+    fn flush_every_vcpu(&self) {}
 }
 
 /// The process's VM. There can be one: macOS allows no more.
@@ -393,7 +401,20 @@ pub fn create() -> Result<Arc<dyn Hypervisor>, crate::Problem> {
     #[cfg(target_os = "macos")]
     return hvf::Hvf::new().map(|h| Arc::new(h) as Arc<dyn Hypervisor>);
     #[cfg(windows)]
-    return whp::Whp::new().map(|h| Arc::new(h) as Arc<dyn Hypervisor>).map_err(|e| crate::Problem::new(e, [] as [&str; 0]));
+    return whp::Whp::new().map(|h| Arc::new(h) as Arc<dyn Hypervisor>).map_err(|e| {
+        // The rest are zeroemu's own failures, which nothing in Windows' settings helps.
+        if whp::hypervisor_present().is_ok() {
+            return crate::Problem::new(e, [] as [&str; 0]);
+        }
+        crate::Problem::new(
+            e,
+            [
+                "in PowerShell as administrator, run: Enable-WindowsOptionalFeature -Online -All -FeatureName HypervisorPlatform",
+                "restart Windows",
+                "if it still fails, turn on virtualization (Intel VT-x or AMD SVM) in the PC's BIOS or UEFI settings",
+            ],
+        )
+    });
     #[cfg(not(any(target_os = "macos", windows)))]
     Err(crate::Problem::new("no hypervisor backend for this OS yet (KVM is planned)", [] as [&str; 0]))
 }

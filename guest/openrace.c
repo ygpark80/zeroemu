@@ -1,4 +1,4 @@
-// Freestanding arm64: N threads race openat(O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0644)
+// Freestanding: N threads race openat(O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0644)
 // on a file that does not exist yet (flags = SQLite's unixOpen for a main db).
 // On Linux this can never return EEXIST: O_CREAT without O_EXCL is atomic open-or-create.
 // Nor EACCES, though they aren't root: a file or directory is its maker's from the start.
@@ -15,9 +15,7 @@ typedef unsigned long u64; typedef long i64;
 #define NR_fchownat 54
 #define NR_setresuid 147
 #define NR_sched_yield 124
-static i64 sys6(i64 n,i64 a,i64 b,i64 c,i64 d,i64 e,i64 f){
- register i64 x8 __asm__("x8")=n,x0 __asm__("x0")=a,x1 __asm__("x1")=b,x2 __asm__("x2")=c,x3 __asm__("x3")=d,x4 __asm__("x4")=e,x5 __asm__("x5")=f;
- __asm__ volatile("svc #0":"+r"(x0):"r"(x8),"r"(x1),"r"(x2),"r"(x3),"r"(x4),"r"(x5):"memory"); return x0;}
+#include "arch.h"
 #define sys(...) sys6_(__VA_ARGS__,0,0,0,0,0,0)
 #define sys6_(n,a,b,c,d,e,f,...) sys6(n,(i64)(a),(i64)(b),(i64)(c),(i64)(d),(i64)(e),(i64)(f))
 void *memset(void *d,int c,u64 n){char*p=d;while(n--)*p++=(char)c;return d;}
@@ -25,11 +23,7 @@ static u64 slen(const char*s){u64 n=0;while(s[n])n++;return n;}
 static void puts_(const char*s){sys(NR_write,1,s,slen(s));}
 static void putn(long v){char b[24];int i=23;b[i]=0;if(v==0)b[--i]='0';int neg=v<0;if(neg)v=-v;while(v){b[--i]='0'+v%10;v/=10;}if(neg)b[--i]='-';puts_(b+i);}
 #define CLONE_THREAD_FLAGS (0x100|0x200|0x400|0x800|0x10000|0x40000|0x200000)
-static i64 spawn(void*st,void(*fn)(void*),void*arg,int*ctid){
- register i64 x0 __asm__("x0")=CLONE_THREAD_FLAGS,x1 __asm__("x1")=(i64)st,x2 __asm__("x2")=0,x3 __asm__("x3")=0,x4 __asm__("x4")=(i64)ctid,x8 __asm__("x8")=NR_clone;
- register void*x19 __asm__("x19")=(void*)fn; register void*x20 __asm__("x20")=arg;
- __asm__ volatile("svc #0\ncbnz x0,1f\nmov x0,x20\nblr x19\nmov x0,#0\nmov x8,#93\nsvc #0\n1:\n":"+r"(x0):"r"(x1),"r"(x2),"r"(x3),"r"(x4),"r"(x8),"r"(x19),"r"(x20):"memory","x30");
- return x0;}
+static i64 spawn(void*st,void(*fn)(void*),void*arg,int*ctid) { return start_thread(CLONE_THREAD_FLAGS, st, fn, arg, ctid); }
 static void join(volatile int*c){for(int v;(v=__atomic_load_n(c,__ATOMIC_ACQUIRE))!=0;)sys(NR_futex,c,0,v,0);}
 #define NT 4
 #define ROUNDS 5000
@@ -106,4 +100,3 @@ int cmain(void){
  return bad;
 }
 void __attribute__((noreturn)) cstart(void){sys(NR_exit_group,cmain());__builtin_unreachable();}
-__asm__(".global _start\n_start:\n bl cstart\n");

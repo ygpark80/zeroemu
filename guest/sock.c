@@ -1,4 +1,4 @@
-// Freestanding arm64 test of zeroemu's socket namespace (no libc): AF_UNIX
+// Freestanding test of zeroemu's socket namespace (no libc): AF_UNIX
 // path bindings as filesystem nodes (bind/stat/connect/unlink/rebind, chmod,
 // lchown, symlinks, hard links) and AF_NETLINK basics (port ids, dumps,
 // acks, audit, uevent multicast). Exits with the failure count.
@@ -46,17 +46,7 @@ typedef unsigned short u16;
 #define NR_recvmsg 212
 #define NR_accept4 242
 
-static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
-    register i64 x8 __asm__("x8") = n;
-    register i64 x0 __asm__("x0") = a;
-    register i64 x1 __asm__("x1") = b;
-    register i64 x2 __asm__("x2") = c;
-    register i64 x3 __asm__("x3") = d;
-    register i64 x4 __asm__("x4") = e;
-    register i64 x5 __asm__("x5") = f;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-    return x0;
-}
+#include "arch.h"
 #define sys(n, ...) sys6_(n, __VA_ARGS__, 0, 0, 0, 0, 0, 0)
 #define sys6_(n, a, b, c, d, e, f, ...) sys6(n, (i64)(a), (i64)(b), (i64)(c), (i64)(d), (i64)(e), (i64)(f))
 
@@ -492,5 +482,3 @@ void __attribute__((noreturn)) cstart(void) {
     sys(NR_exit_group, cmain());
     __builtin_unreachable();
 }
-
-__asm__(".global _start\n_start:\n bl cstart\n");

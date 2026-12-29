@@ -1,4 +1,4 @@
-// Freestanding arm64 test of things zeroemu once got wrong where ordinary programs
+// Freestanding test of things zeroemu once got wrong where ordinary programs
 // could tell: each check is what Linux does.
 typedef unsigned long u64;
 typedef long i64;
@@ -75,17 +75,7 @@ typedef unsigned int u32;
 #define BR_REPLY 0x80407203
 #define TYPE_PTR 0x70742a85
 
-static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
-    register i64 x8 __asm__("x8") = n;
-    register i64 x0 __asm__("x0") = a;
-    register i64 x1 __asm__("x1") = b;
-    register i64 x2 __asm__("x2") = c;
-    register i64 x3 __asm__("x3") = d;
-    register i64 x4 __asm__("x4") = e;
-    register i64 x5 __asm__("x5") = f;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-    return x0;
-}
+#include "arch.h"
 #define sys(...) sys6_(__VA_ARGS__, 0, 0, 0, 0, 0, 0)
 #define sys6_(n, a, b, c, d, e, f, ...) sys6(n, (i64)(a), (i64)(b), (i64)(c), (i64)(d), (i64)(e), (i64)(f))
 
@@ -115,18 +105,7 @@ static void nap_ms(i64 ms) { i64 ts[2] = {ms / 1000, (ms % 1000) * 1000000}; sys
 
 #define CLONE_THREAD_FLAGS (0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000 | 0x200000)
 static i64 spawn(void *stack_top, void (*fn)(void *), void *arg, int *ctid) {
-    register i64 x0 __asm__("x0") = CLONE_THREAD_FLAGS;
-    register i64 x1 __asm__("x1") = (i64)stack_top;
-    register i64 x2 __asm__("x2") = 0;
-    register i64 x3 __asm__("x3") = 0;
-    register i64 x4 __asm__("x4") = (i64)ctid;
-    register i64 x8 __asm__("x8") = NR_clone;
-    register void *x19 __asm__("x19") = (void *)fn;
-    register void *x20 __asm__("x20") = arg;
-    __asm__ volatile(
-        "svc #0\n" "cbnz x0, 1f\n" "mov x0, x20\n" "blr x19\n" "mov x0, #0\n" "mov x8, #93\n" "svc #0\n" "1:\n"
-        : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x8), "r"(x19), "r"(x20) : "memory", "x30");
-    return x0;
+    return start_thread(CLONE_THREAD_FLAGS, stack_top, fn, arg, ctid);
 }
 
 static i64 fork_(void) { return sys(NR_clone, 17 /* SIGCHLD */, 0, 0, 0, 0); }
@@ -192,7 +171,7 @@ static void watch(void *arg) {
     watch_started = 1;
     for (;;) {
         int dropped = watch_dropped;
-        __asm__ volatile("dmb ish" ::: "memory");
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
         int v = *watched;
         if (dropped) {
             watch_result = v == 0 ? 1 : 2;
@@ -203,6 +182,7 @@ static void watch(void *arg) {
 
 // The condition flags after a syscall (gettid) or a page fault (a write to `p`), set
 // to `in` just before.
+#ifdef __aarch64__
 static u64 flags_through_syscall(u64 in) {
     u64 out;
     __asm__ volatile("msr nzcv, %1\n" "mov x8, #178\n" "svc #0\n" "mrs %0, nzcv\n" : "=&r"(out) : "r"(in) : "x0", "x8", "memory", "cc");
@@ -213,6 +193,23 @@ static u64 flags_through_fault(u64 in, volatile char *p) {
     __asm__ volatile("msr nzcv, %1\n" "strb wzr, [%2]\n" "mrs %0, nzcv\n" : "=&r"(out) : "r"(in), "r"(p) : "memory", "cc");
     return out;
 }
+#else
+// `f` has arm64's N, Z, C and V in bits 31 to 28: here SF, ZF, CF and OF.
+static u64 to_rflags(u64 f) { return 0x202 | (f >> 31 & 1) << 7 | (f >> 30 & 1) << 6 | (f >> 29 & 1) | (f >> 28 & 1) << 11; }
+static u64 from_rflags(u64 r) { return (r >> 7 & 1) << 31 | (r >> 6 & 1) << 30 | (r & 1) << 29 | (r >> 11 & 1) << 28; }
+// Past the red zone, which the compiler may be using.
+#define WITH_FLAGS(what) "lea -128(%%rsp), %%rsp\n push %1\n popfq\n" what "pushfq\n pop %0\n lea 128(%%rsp), %%rsp\n"
+static u64 flags_through_syscall(u64 in) {
+    u64 out;
+    __asm__ volatile(WITH_FLAGS("mov $186, %%eax\n syscall\n") : "=&r"(out) : "r"(to_rflags(in)) : "rax", "rcx", "r11", "memory", "cc");
+    return from_rflags(out);
+}
+static u64 flags_through_fault(u64 in, volatile char *p) {
+    u64 out;
+    __asm__ volatile(WITH_FLAGS("movb $0, (%2)\n") : "=&r"(out) : "r"(to_rflags(in)), "r"(p) : "memory", "cc");
+    return from_rflags(out);
+}
+#endif
 
 static int fa, fb;
 static volatile i64 w1_ret = 99, w2_ret = 99;
@@ -1693,6 +1690,8 @@ int cmain(void) {
     dropped_everywhere(1, 3, "another thread stops reading a page MADV_DONTNEED dropped");
     dropped_everywhere(2, 4, "and one of two pages");
 
+    i64 status;
+#ifdef __aarch64__
     // --- an exclusive load across a 16-byte boundary
     pid = fork_();
     if (pid == 0) {
@@ -1701,9 +1700,10 @@ int cmain(void) {
         __asm__ volatile("ldxr w1, [x0]\n clrex" : : "r"(x0) : "x1", "memory");
         sys(NR_exit_group, 0);
     }
-    i64 status = reap(pid, 3000);
+    status = reap(pid, 3000);
     // Some CPUs allow it; none may spin on it.
     check(status == 0 || (status & 0x7f) == 7, "a misaligned exclusive load is SIGBUS, not a loop");
+#endif
 
     // --- FUTEX_REQUEUE, then the requeued waiter times out. The futex checks wait for the
     // other thread by trying again, not for a set time: a guest thread can be slow to
@@ -1963,5 +1963,3 @@ void cstart(u64 *sp) {
     find_page_size(sp);
     sys(NR_exit_group, cmain());
 }
-// Entry: hand the initial stack (argc, argv, envp, auxv) to C.
-__asm__(".global _start\n_start:\n mov x0, sp\n bl cstart\n");

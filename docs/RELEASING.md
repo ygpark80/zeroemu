@@ -92,8 +92,9 @@ the README already say 0.1.0, so start at step 3.
    ```
 
 3. **Run the tests on a Mac** ([CONTRIBUTING.md](../CONTRIBUTING.md#tests) lists them),
-   including `scripts/test-adb.sh`, which boots the tested image. CI can't create a VM,
-   so it doesn't run them.
+   including `scripts/test-adb.sh`, which boots the tested image, and
+   `scripts/test-windows.ps1` on a PC ([DEVELOPMENT.md](DEVELOPMENT.md)). CI can't create
+   a VM, so it doesn't run them.
 
 4. **Commit on a branch, open a pull request and merge it** once CI passes. Then
    `git switch main && git pull`: the tag goes on `main`'s merge commit.
@@ -110,7 +111,8 @@ the README already say 0.1.0, so start at step 3.
    and signs zeroemu, checks the signature, the version and the archive's contents,
    attests the archives and the binary, and creates a pre-release with
    `zeroemu-X.Y.Z-aarch64-apple-darwin.tar.gz` and `SHA256SUMS`, plus the Mac app's
-   `zeroemu-X.Y.Z-aarch64-apple-darwin.app.zip` and its `.app.zip.sha256` file.
+   `zeroemu-X.Y.Z-aarch64-apple-darwin.app.zip` and its `.app.zip.sha256` file, and
+   Windows' `zeroemu-X.Y.Z-x86_64-pc-windows.zip` and its `.zip.sha256` file.
    Its notes are `.github/release-notes.md` followed by GitHub's generated list of changes.
 
    If the release was already created without its files, run the Release workflow
@@ -122,7 +124,8 @@ the README already say 0.1.0, so start at step 3.
 7. **Check the release as a user would:** in a new folder, follow the README's checked
    install (`shasum -a 256 -c SHA256SUMS`, then `gh attestation verify`), then run
    `./zeroemu doctor`. Check the app ZIP separately with its `.app.zip.sha256` file
-   and `gh attestation verify` before extracting it.
+   and `gh attestation verify` before extracting it. On a PC, follow
+   [WINDOWS.md](WINDOWS.md) from step 3 with the Windows zip.
 
 8. **Fill in the formula's `sha256`** from GitHub's source tarball for the tag, which
    the formula builds from:

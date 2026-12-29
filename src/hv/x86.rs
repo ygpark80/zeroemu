@@ -50,7 +50,12 @@ const XSAVE_XSAVEOPT: u64 = 1 << 1;
 const XSAVE_AVX: u64 = 1 << 2;
 const XSAVE_AVX2: u64 = 1 << 3;
 const XSAVE_FMA: u64 = 1 << 4;
-const XSAVE_PROPERTY_MASK: u64 = XSAVE_XSAVE | XSAVE_XSAVEOPT | XSAVE_AVX | XSAVE_AVX2 | XSAVE_FMA;
+/// XSAVEC, XSAVES and XCR1: no state of their own, but on AMD's Zen 3 the partition's
+/// setup fails (0xC0350005) with XSAVE and without these.
+const XSAVE_FORMS: u64 = 1 << 11 | 1 << 12 | 1 << 13;
+/// GFNI, VAES and VPCLMULQDQ, whose registers are AVX's.
+const XSAVE_AVX_CRYPTO: u64 = 1 << 19 | 1 << 20 | 1 << 22;
+const XSAVE_PROPERTY_MASK: u64 = XSAVE_XSAVE | XSAVE_XSAVEOPT | XSAVE_AVX | XSAVE_AVX2 | XSAVE_FMA | XSAVE_FORMS | XSAVE_AVX_CRYPTO;
 
 /// Linux userspace x87 control word: all six exceptions masked, 64-bit precision.
 pub const FCW_LINUX: u16 = 0x037F;
@@ -93,11 +98,12 @@ pub const SYSCALL: [u8; 2] = [0x0F, 0x05];
 
 /// Vectors intercepted before they reach the IDT.
 ///
-/// Matches `WHV_EXCEPTION_TYPE`, including `#CP` (21). Bit 2 (NMI), 9, 15 and
-/// 20 stay clear: they are not in that enum.
+/// Those of `WHV_EXCEPTION_TYPE` but `#CP` (21), which WHP refuses to intercept on PCs
+/// without shadow stacks, and which can't happen with CR4.CET clear. Bit 2 (NMI), 9, 15
+/// and 20 aren't in that enum.
 pub fn exception_exit_bitmap() -> u64 {
-    const VECTORS: [u8; 18] = [
-        0, 1, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 21,
+    const VECTORS: [u8; 17] = [
+        0, 1, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19,
     ];
     let mut bits = 0u64;
     for vector in VECTORS {
@@ -392,8 +398,7 @@ mod tests {
             assert_ne!(bitmap & (1u64 << vector), 0);
         }
         assert_eq!(bitmap & (1 << 2), 0);
-        assert_ne!(bitmap & (1 << 21), 0);
-        for reserved in [9u8, 15, 20] {
+        for reserved in [9u8, 15, 20, 21] {
             assert_eq!(bitmap & (1u64 << reserved), 0, "vector {reserved}");
         }
         let tss = tss_bytes(RSP0);

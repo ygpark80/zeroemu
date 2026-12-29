@@ -120,8 +120,9 @@ jobs:
 
   windows-check:
     name: Windows compile check
-    # The Windows backend has never run; this only keeps it compiling. cargo check
-    # doesn't link, so any host can check the Windows target.
+    # This only keeps the Windows build compiling. Nothing here runs it:
+    # scripts/test-windows.ps1 does, on a PC. cargo check doesn't link, so any host can
+    # check the Windows target.
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest

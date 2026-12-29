@@ -1,4 +1,4 @@
-// Freestanding arm64 test of sockets with a network behind them: the name server, and
+// Freestanding test of sockets with a network behind them: the name server, and
 // TCP to servers on the host through 10.0.2.2. Run by scripts/test-tcp.py with
 // ZEROEMU_NET=1, which starts the servers and passes their ports:
 //   tcp echo silent closes resets refused sink pieces adb-server half-resets udp-echo
@@ -34,17 +34,7 @@ typedef unsigned char u8;
 #define NR_recvmmsg 243
 #define NR_sendmmsg 269
 
-static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
-    register i64 x8 __asm__("x8") = n;
-    register i64 x0 __asm__("x0") = a;
-    register i64 x1 __asm__("x1") = b;
-    register i64 x2 __asm__("x2") = c;
-    register i64 x3 __asm__("x3") = d;
-    register i64 x4 __asm__("x4") = e;
-    register i64 x5 __asm__("x5") = f;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-    return x0;
-}
+#include "arch.h"
 #define sys(n, ...) sys6_(n, __VA_ARGS__, 0, 0, 0, 0, 0, 0)
 #define sys6_(n, a, b, c, d, e, f, ...) sys6(n, (i64)(a), (i64)(b), (i64)(c), (i64)(d), (i64)(e), (i64)(f))
 
@@ -728,5 +718,3 @@ void __attribute__((noreturn)) cstart(u64 *sp) {
     sys(NR_exit_group, cmain((int)sp[0], (char **)(sp + 1)));
     __builtin_unreachable();
 }
-
-__asm__(".global _start\n_start:\n mov x0, sp\n bl cstart\n");

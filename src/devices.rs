@@ -216,19 +216,47 @@ pub fn host_time_zone() -> Option<String> {
     {
         return Some(z);
     }
+    #[cfg(windows)]
+    if let Some(z) = windows_time_zone() {
+        return named(&z);
+    }
     let link = std::fs::read_link("/etc/localtime").ok()?;
     let link = link.to_string_lossy();
     let zone = link.split_once("zoneinfo/")?.1;
     named(zone.strip_prefix("posix/").or_else(|| zone.strip_prefix("right/")).unwrap_or(zone))
 }
 
+/// Windows has its own names for time zones (India Standard Time), and since Windows 10
+/// 1903 ICU, which knows the one that everyone else has.
+#[cfg(windows)]
+fn windows_time_zone() -> Option<String> {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    let dll: Vec<u16> = "icu.dll".encode_utf16().chain([0]).collect();
+    unsafe {
+        let icu = LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if icu.is_null() {
+            return None;
+        }
+        let ask = GetProcAddress(icu, c"ucal_getDefaultTimeZone".as_ptr().cast())?;
+        let ask: unsafe extern "C" fn(*mut u16, i32, *mut i32) -> i32 = std::mem::transmute(ask);
+        let (mut name, mut status) = ([0u16; 128], 0);
+        let n = ask(name.as_mut_ptr(), name.len() as i32, &mut status);
+        (status <= 0 && (1..128).contains(&n)).then(|| String::from_utf16_lossy(&name[..n as usize]))
+    }
+}
+
 /// The tz database's zones, for choosing one, by name: zone1970.tab's (one per region
 /// where clocks have agreed since 1970) where the host has it, else zone.tab's (one or
-/// more per country), as on macOS. For zeroemu.app's form, which other systems don't
-/// have yet.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// more per country), as on macOS, and else those zeroemu was built with. For the form
+/// that makes a device, which not all systems have yet.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn time_zones() -> Vec<String> {
-    let Some(dir) = zoneinfo_dir() else { return Vec::new() };
+    let Some(dir) = zoneinfo_dir() else {
+        // Without the old names (US/Pacific), and those of no place.
+        const OLD: [&str; 7] = ["Etc", "US", "Brazil", "Canada", "Chile", "Mexico", "SystemV"];
+        let names = include_str!("tz-names.txt").lines().filter(|l| !l.starts_with('#'));
+        return names.filter(|l| *l == "UTC" || l.split_once('/').is_some_and(|(area, _)| !OLD.contains(&area))).map(str::to_string).collect();
+    };
     let text = std::fs::read_to_string(dir.join("zone1970.tab")).or_else(|_| std::fs::read_to_string(dir.join("zone.tab"))).unwrap_or_default();
     let mut zones: Vec<String> = text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').nth(2)).map(str::to_string).collect();
     zones.sort();
@@ -238,9 +266,9 @@ pub fn time_zones() -> Vec<String> {
 
 impl Device {
     /// The same device with `settings`: as Edit's form showed it, its defaults made
-    /// none, for Store::edit to tell what the form changed. zeroemu.app's, which other
-    /// systems don't have yet.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// none, for Store::edit to tell what the form changed. The list's, which not
+    /// all systems have yet.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
     pub fn shown_as(&self, settings: Settings) -> Device {
         Device { settings, ..self.clone() }
     }
@@ -273,7 +301,7 @@ impl Device {
     pub fn running(&self) -> Option<Option<u32>> {
         let lock = lock_path(&self.data);
         let file = std::fs::File::open(&lock).ok()?;
-        match file.try_lock() {
+        match crate::hostfile::try_lock(&file) {
             // Free: let go at once. A boot that tries this very moment tries again.
             Ok(()) => None,
             Err(std::fs::TryLockError::WouldBlock) => Some(std::fs::read_to_string(&lock).ok().and_then(|s| s.trim().parse().ok())),
@@ -312,7 +340,7 @@ pub(crate) fn lock_file(path: &Path) -> std::io::Result<Option<std::fs::File>> {
         let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
         let mut tries = 0;
         loop {
-            match file.try_lock() {
+            match crate::hostfile::try_lock(&file) {
                 Ok(()) => break,
                 Err(std::fs::TryLockError::WouldBlock) if tries == 0 => std::thread::sleep(Duration::from_millis(100)),
                 Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
@@ -484,7 +512,6 @@ pub fn follow_location(device: Option<Device>, data: PathBuf, zone: Option<Strin
 /// location if this zeroemu follows one (`follow_location`). Both under the one lock,
 /// so that a location read from device.ini meanwhile can't move it after this and
 /// leave it somewhere other than device.ini says.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn choose_location(source: Source) -> Result<(), String> {
     let mut f = followed();
     location::set(source.clone());
@@ -496,7 +523,6 @@ pub fn choose_location(source: Source) -> Result<(), String> {
 /// it has from its next start on. Not followed the other way, as its location is: a frame
 /// changed with Edit… in zeroemu.app's list waits for the next start, as all there but the
 /// location does.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn save_chosen(change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<(), String> {
     save_or_wait(&mut followed(), change)
 }
@@ -542,9 +568,9 @@ pub struct Store {
     dir: PathBuf,
 }
 
-// Making and changing devices is zeroemu.app's list's (src/gpu/window_macos/list.rs),
-// which other systems don't have yet.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// Making and changing devices is the list's (src/gpu/window_macos/list.rs and
+// window_windows/list.rs), which other systems don't have yet.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 impl Store {
     /// devices/ in zeroemu's application data.
     pub fn open() -> Option<Store> {
@@ -552,7 +578,7 @@ impl Store {
     }
 
     #[cfg(test)]
-    fn at(dir: &Path) -> Store {
+    pub fn at(dir: &Path) -> Store {
         Store { dir: dir.to_path_buf() }
     }
 
@@ -675,7 +701,7 @@ impl Store {
         found
             .cloned()
             .ok_or_else(|| match devices.len() {
-                0 => format!("there is no device {name:?}: none have been made yet (zeroemu.app makes them)"),
+                0 => format!("there is no device {name:?}: none have been made yet ({} makes them)", if cfg!(windows) { "zeroemu's list of devices" } else { "zeroemu.app" }),
                 _ => format!("there is no device {name:?}; zeroemu devices lists them"),
             })
     }
@@ -1104,7 +1130,7 @@ mod tests {
         let d = store.create("Phone", &img).unwrap();
         assert_eq!(d.running(), None);
         let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path(&d.data)).unwrap();
-        lock.try_lock().unwrap();
+        crate::hostfile::try_lock(&lock).unwrap();
         std::fs::write(lock_path(&d.data), "4242\n").unwrap();
         assert_eq!(d.running(), Some(Some(4242)));
         assert!(store.delete(&d).is_err() && store.wipe(&d).is_err());
@@ -1259,7 +1285,7 @@ mod tests {
         store.delete(&d).unwrap();
         assert!(!file.exists() && lock_path(&file).exists());
         // It gets the lock, and then no one else can: it is on the file they open too.
-        waiting.try_lock().unwrap();
+        crate::hostfile::try_lock(&waiting).unwrap();
         assert!(same_file(&waiting, &lock_path(&file)).unwrap());
         assert!(lock_file(&lock_path(&file)).unwrap().is_none());
         drop(waiting);

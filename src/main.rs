@@ -10,6 +10,7 @@ mod elf;
 mod errno;
 #[allow(dead_code)] // implemented by the gfxstream host backend, called by the DRM driver
 mod gpu;
+mod hostfile;
 mod hv;
 mod image;
 mod kernel;
@@ -45,7 +46,7 @@ fn help() -> String {
         "~/.local/share/zeroemu"
     };
     let stop = if cfg!(windows) {
-        "Stop it with Ctrl-C; on Windows, /data isn't saved then."
+        "Stop it by closing the window or pressing Ctrl-C;\n/data is saved then."
     } else {
         "Stop it by quitting (Command-Q), closing the window or pressing Ctrl-C;\n/data is saved then."
     };
@@ -197,6 +198,28 @@ impl From<Problem> for String {
 /// as a shell does for a program it can't run.
 static PROGRAM: AtomicBool = AtomicBool::new(false);
 
+/// Waits end up to 15.6 ms late on Windows unless a program asks otherwise, and a
+/// guest times its frames and sound in milliseconds. Windows 11 stops honouring that
+/// for a program whose windows are all hidden, unless told not to. Both last as long as
+/// the process.
+#[cfg(windows)]
+fn ask_for_fine_timers() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+        ProcessPowerThrottling, SetProcessInformation,
+    };
+    let keep = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        StateMask: 0,
+    };
+    // Windows 10 doesn't know the second, and doesn't need it.
+    unsafe {
+        windows_sys::Win32::Media::timeBeginPeriod(1);
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, (&raw const keep).cast(), size_of_val(&keep) as u32);
+    }
+}
+
 fn main() -> ExitCode {
     // A panic is a zeroemu bug. Unhandled, it kills only the host thread that
     // was running one guest thread, which then freezes without a trace; stop
@@ -204,6 +227,8 @@ fn main() -> ExitCode {
     kernel::reserve_dump_signal();
     #[cfg(unix)]
     raise_fd_limit();
+    #[cfg(windows)]
+    ask_for_fine_timers();
     // zeroemu.app has no terminal: its output goes to a log, and why it stops to an alert.
     let as_app = app::opened_as_app();
     let log = if as_app { app::start_log() } else { None };
@@ -243,7 +268,13 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => {
             let booted = !PROGRAM.load(Ordering::Relaxed);
-            if as_app && booted && let Some(why) = app::stopped_by_itself(code, kernel::reboot_target().as_deref()) {
+            // Not as the user logs off, which an alert would hold up.
+            let tell = as_app && booted && !kernel::session_ending();
+            if tell && let Some(why) = kernel::save_failure() {
+                let why = format!("What changed since it was last saved is lost. {why}");
+                gpu::alert_failure("The device's data wasn't saved", &why, log.as_deref());
+            }
+            if tell && let Some(why) = app::stopped_by_itself(code, kernel::reboot_target().as_deref()) {
                 eprintln!("zeroemu: {why}");
                 gpu::alert_failure("Android stopped", &why, log.as_deref());
             } else if from_list && !gpu::quit_chosen() {
@@ -255,7 +286,7 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             eprintln!("zeroemu: {e}");
-            if as_app {
+            if as_app && !kernel::session_ending() {
                 gpu::alert_failure("zeroemu can't run Android", &e, log.as_deref());
             }
             ExitCode::from(if PROGRAM.load(Ordering::Relaxed) { 127 } else { 1 })
@@ -673,9 +704,12 @@ fn print_status(c: &Chosen, data: Option<&Path>, adb: Option<u16>, window: bool)
     if let Some(port) = adb {
         eprintln!("zeroemu: adb serial emulator-{}", port - 1);
     }
-    let how = if window { "quit (Command-Q), close the window or press Ctrl-C" } else { "press Ctrl-C" };
+    let how = match window {
+        true if cfg!(target_os = "macos") => "quit (Command-Q), close the window or press Ctrl-C",
+        true => "close the window or press Ctrl-C",
+        false => "press Ctrl-C",
+    };
     let save = match data {
-        Some(_) if cfg!(windows) => "; on Windows, /data isn't saved then",
         Some(_) => "; /data is saved then",
         None => "",
     };

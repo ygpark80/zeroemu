@@ -3,11 +3,14 @@
 use super::{IDLE, Kernel, Thread};
 use crate::arch::{Arch, Sysno};
 use crate::errno::*;
-use crate::hv::Vcpu;
+use crate::hv::{CpuState, Vcpu};
 use crate::phys;
 use std::time::{Duration, Instant};
 
+const ARCH_SET_GS: u64 = 0x1001;
 const ARCH_SET_FS: u64 = 0x1002;
+const ARCH_GET_FS: u64 = 0x1003;
+const ARCH_GET_GS: u64 = 0x1004;
 
 impl Kernel {
     pub(super) fn misc_syscall(&self, no: Sysno, t: &Thread, vcpu: &mut dyn Vcpu, a: [u64; 6]) -> Result<i64, i64> {
@@ -179,11 +182,20 @@ impl Kernel {
                 Ok(0)
             }
             arch_prctl => {
-                if a[0] != ARCH_SET_FS {
-                    return Err(EINVAL);
-                }
+                // do_arch_prctl_64 in arch/x86/kernel/process_64.c. bionic keeps its
+                // thread pointer in FS, and ART its Thread in GS.
                 let mut st = vcpu.state();
-                st.set_tls(a[1]);
+                let CpuState::X86_64(regs) = &mut st else { return Err(ENOSYS) };
+                match a[0] {
+                    ARCH_SET_FS | ARCH_SET_GS if a[1] >= crate::paging::USER_TOP => return Err(EPERM),
+                    ARCH_SET_FS => regs.fs_base = a[1],
+                    ARCH_SET_GS => regs.gs_base = a[1],
+                    ARCH_GET_FS | ARCH_GET_GS => {
+                        let base = if a[0] == ARCH_GET_FS { regs.fs_base } else { regs.gs_base };
+                        return t.proc.mm().write(a[1], &base.to_le_bytes()).map(|_| 0);
+                    }
+                    _ => return Err(EINVAL),
+                }
                 vcpu.set_state(&st);
                 Ok(0)
             }

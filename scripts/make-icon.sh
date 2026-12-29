@@ -1,8 +1,9 @@
 #!/bin/sh
-# Redraws packaging/macos/zeroemu.icns from packaging/macos/icon.swift: the 1024 px
+# Redraws packaging/macos/zeroemu.icns, and Windows' packaging/windows/zeroemu.ico, from
+# packaging/macos/icon.swift: the 1024 px
 # drawing, scaled to the ten sizes an .icns holds (16 to 512, each also at 2x), which
 # Finder and the Dock pick from. Only needed after icon.swift changes; the .icns is
-# committed so building zeroemu needs no Swift.
+# committed, as is the .ico, so building zeroemu needs no Swift.
 set -eu
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { echo "the icon is drawn with macOS's CoreGraphics" >&2; exit 1; }
@@ -18,4 +19,7 @@ for size in 16 32 128 256 512; do
     sips -z "$double" "$double" "$tmp/icon-1024.png" --out "$set/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$set" -o packaging/macos/zeroemu.icns
-echo "wrote packaging/macos/zeroemu.icns"
+sips -z 48 48 "$tmp/icon-1024.png" --out "$tmp/48.png" >/dev/null
+python3 packaging/windows/make-ico.py packaging/windows/zeroemu.ico \
+    "$set/icon_16x16.png" "$set/icon_32x32.png" "$tmp/48.png" "$set/icon_128x128.png" "$set/icon_256x256.png"
+echo "wrote packaging/macos/zeroemu.icns and packaging/windows/zeroemu.ico"
