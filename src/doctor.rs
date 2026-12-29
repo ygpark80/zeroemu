@@ -130,7 +130,8 @@ fn platform(r: &mut Report) {
         let version = macos_version().map(|v| format!(" {v}")).unwrap_or_default();
         r.ok(&format!("platform: macOS{version} on Apple Silicon"));
     } else if cfg!(all(windows, target_arch = "x86_64")) {
-        r.warn("platform: Windows x86_64. Windows support is untested: it has no window, and has never booted", &[]);
+        r.ok(&format!("platform: {}", this_pc()));
+        r.warn("Windows support is an early preview, tried on one PC", &[]);
     } else {
         r.fail(
             "platform",
@@ -140,6 +141,46 @@ fn platform(r: &mut Report) {
             ),
         );
     }
+}
+
+/// Windows' release, the processor and the graphics cards, which reports about other PCs
+/// than the tested one need.
+#[cfg(windows)]
+fn this_pc() -> String {
+    use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let text = |s: &[u16]| String::from_utf16_lossy(s.split(|c| *c == 0).next().unwrap_or(&[])).trim().to_string();
+    let read = |key: &str, value: &str| {
+        let (key, value, mut buf) = (wide(key), wide(value), [0u16; 256]);
+        let mut size = size_of_val(&buf) as u32;
+        let e = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+        if e == 0 { text(&buf) } else { "unknown".into() }
+    };
+    let windows = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let build = read(windows, "CurrentBuildNumber");
+    // Its ProductName says Windows 10 on Windows 11 too, whose first build is 22000.
+    let release = if build.parse().is_ok_and(|b: u32| b >= 22000) { 11 } else { 10 };
+    let mut cards: Vec<String> = Vec::new();
+    let mut card = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+    for i in 0.. {
+        if unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut card, 0) } == 0 {
+            break;
+        }
+        // Once for each of its outputs.
+        let name = text(&card.DeviceString);
+        if !cards.contains(&name) {
+            cards.push(name);
+        }
+    }
+    let cards = if cards.is_empty() { "unknown".into() } else { cards.join(", ") };
+    let cpu = read(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString");
+    format!("Windows {release} {} (build {build}), {cpu}; graphics: {cards}", read(windows, "DisplayVersion"))
+}
+
+#[cfg(not(windows))]
+fn this_pc() -> String {
+    String::new()
 }
 
 #[cfg(target_os = "macos")]

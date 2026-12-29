@@ -44,6 +44,8 @@ administrator, and restart Windows:
 Enable-WindowsOptionalFeature -Online -All -FeatureName HypervisorPlatform
 ```
 
+`scripts/build-windows.sh --zip` builds only the download that a release has.
+
 Then, in the copied folder, run the unit tests and the x86_64 guests:
 
 ```powershell

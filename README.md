@@ -31,8 +31,8 @@ your SDK, into a window on your Mac.
 > image is tested, in its 4 KB and 16 KB page-size builds: Android 16 QPR2 with Google
 > Play (`system-images;android-36.1;google_apis_playstore;arm64-v8a` and
 > `system-images;android-36.1;google_apis_playstore_ps16k;arm64-v8a`), with Android
-> Emulator 37.1.11 and 37.2.13. A Windows version is in progress: it
-> boots Android to the home screen on the one PC tried, and there is no download of it yet.
+> Emulator 37.1.11 and 37.2.13. A [Windows version](docs/WINDOWS.md) is an
+> early preview: it has been tried on one PC, and its downloads start with version 0.9.0.
 > zeroemu is a developer tool, not a sandbox; read [SECURITY.md](SECURITY.md) before
 > running apps you don't trust.
 
@@ -70,6 +70,11 @@ sdkmanager "emulator" "platform-tools" "system-images;android-36.1;google_apis_p
 # 4. Boot Android in a window
 ./zeroemu
 ```
+
+### Windows
+
+An early preview, for 64-bit Intel and AMD PCs. [The Windows guide](docs/WINDOWS.md) says
+what to turn on, what to install and how to start it.
 
 ## Install
 
@@ -534,8 +539,7 @@ see [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 Not there yet:
 
-- Windows: early. It boots to the home screen in a phone's frame, with the Mac's controls,
-  but there is no download ([docs/KNOWN-GAPS.md](docs/KNOWN-GAPS.md)).
+- Windows: an early preview, tried on one PC ([docs/KNOWN-GAPS.md](docs/KNOWN-GAPS.md)).
   Intel Macs: no backend.
 - One tested image (see above).
 - The network has no packets: VPN apps, packet capture, `ping`, IPv6 and incoming
