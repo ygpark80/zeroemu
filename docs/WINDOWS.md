@@ -83,13 +83,13 @@ built the zip from this repository.
 ## 4. Start Android
 
 Open `zeroemu.exe`. It shows your devices, none at first: click **New Device**, then
-**OK**, and **Start**. The home screen takes about 40 seconds.
+**Create**, and **Start**. The home screen takes about 40 seconds.
 
 - The bar above the phone has its buttons, and ☰ opens a menu with everything else.
 - Closing the window saves the device's data and brings the list back.
 
-The README says [what the window does](../README.md#usage) and lists the
-shortcuts. In a terminal, `.\zeroemu.exe` boots Android without the list, and
+The ☰ menu shows each control's shortcut (F11 for full screen, for one), and the README says
+[what the window does](../README.md#usage). In a terminal, `.\zeroemu.exe` boots Android without the list, and
 `.\zeroemu.exe help` lists the options.
 
 ## If it doesn't work

@@ -160,7 +160,11 @@ fn this_pc() -> String {
     let windows = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     let build = read(windows, "CurrentBuildNumber");
     // Its ProductName says Windows 10 on Windows 11 too, whose first build is 22000.
-    let release = if build.parse().is_ok_and(|b: u32| b >= 22000) { 11 } else { 10 };
+    let release = match build.parse::<u32>() {
+        Ok(b) if b >= 22000 => "11",
+        Ok(_) => "10",
+        Err(_) => "of an unknown version",
+    };
     let mut cards: Vec<String> = Vec::new();
     let mut card = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
     for i in 0.. {

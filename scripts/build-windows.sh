@@ -37,7 +37,10 @@ if [ "${1:-}" = --zip ]; then
     # As .txt with Windows' line ends, for Notepad. The MinGW-w64 runtime inside
     # zeroemu.exe asks that copies carry its notices.
     runtime=$(dirname "$(command -v x86_64-w64-mingw32-clang)")/../x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt
-    crlf() { sed -e "s/@VERSION@/$VERSION/g" -e 's/\r*$//' "$1" | awk '{ printf "%s\r\n", $0 }' > "$stage/$2"; }
+    crlf() {
+        awk -v "version=$VERSION" '{ sub(/\r$/, ""); gsub(/@VERSION@/, version); printf "%s\r\n", $0 }' "$1" > "$stage/$2"
+        [ -s "$stage/$2" ] || { echo "$1 is empty" >&2; exit 1; }
+    }
     crlf packaging/windows/README.txt README.txt
     crlf LICENSE LICENSE.txt
     crlf NOTICE NOTICE.txt

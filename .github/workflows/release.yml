@@ -120,7 +120,15 @@ jobs:
           test -f "$app/Contents/Resources/NOTICE"
           (cd dist && shasum -a 256 -c "$NAME.app.zip.sha256")
 
+      - name: See whether the tag has a Windows zip
+        # Tags up to v0.8.0 don't, and this workflow can still attach their Mac files.
+        run: |
+          if grep -q -e '--zip' scripts/build-windows.sh 2>/dev/null; then
+            echo "WINDOWS_ZIP=zeroemu-$VERSION-x86_64-pc-windows.zip" >> "$GITHUB_ENV"
+          fi
+
       - name: Install llvm-mingw
+        if: env.WINDOWS_ZIP != ''
         # Builds zeroemu.exe here, as it was built when it was tested on a PC.
         env:
           MINGW: llvm-mingw-20261215-ucrt-macos-universal
@@ -134,16 +142,16 @@ jobs:
           echo "LLVM_MINGW=$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_ENV"
 
       - name: Package and check the Windows zip
+        if: env.WINDOWS_ZIP != ''
         run: |
           scripts/build-windows.sh --zip
-          zip=zeroemu-$VERSION-x86_64-pc-windows.zip
+          zip=$WINDOWS_ZIP
           cp "target/windows/$zip" dist/
           (cd dist && shasum -a 256 "$zip" > "$zip.sha256")
           test "$(unzip -Z1 "dist/$zip" | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE-MinGW-w64-runtime.txt LICENSE.txt NOTICE.txt README.txt zeroemu.exe "
           unzip -q "dist/$zip" -d unpacked-windows
           file unpacked-windows/zeroemu.exe | grep -q 'PE32+ executable.*x86-64'
           (cd dist && shasum -a 256 -c "$zip.sha256")
-          echo "WINDOWS_ZIP=$zip" >> "$GITHUB_ENV"
 
       - name: Attest build provenance
         uses: actions/attest@v4
@@ -151,8 +159,8 @@ jobs:
           subject-path: |
             dist/${{ env.NAME }}.tar.gz
             dist/${{ env.NAME }}.app.zip
-            dist/${{ env.WINDOWS_ZIP }}
-            unpacked-windows/zeroemu.exe
+            ${{ env.WINDOWS_ZIP && format('dist/{0}', env.WINDOWS_ZIP) }}
+            ${{ env.WINDOWS_ZIP && 'unpacked-windows/zeroemu.exe' }}
             stage/zeroemu
 
       - name: Publish the release assets
@@ -175,16 +183,17 @@ jobs:
             }
             add_missing_pair "$NAME.tar.gz" SHA256SUMS
             add_missing_pair "$NAME.app.zip" "$NAME.app.zip.sha256"
-            add_missing_pair "$WINDOWS_ZIP" "$WINDOWS_ZIP.sha256"
+            if [ -n "${WINDOWS_ZIP:-}" ]; then add_missing_pair "$WINDOWS_ZIP" "$WINDOWS_ZIP.sha256"; fi
             if (( ${#uploads[@]} )); then gh release upload "$RELEASE_TAG" "${uploads[@]}"; fi
             exit
           fi
 
           sed -e "s|@REPO@|$GITHUB_REPOSITORY|g" -e "s|@TAG@|$RELEASE_TAG|g" -e "s|@VERSION@|$VERSION|g" \
             .github/release-notes.md > notes.md
+          files=("dist/$NAME.tar.gz" dist/SHA256SUMS "dist/$NAME.app.zip" "dist/$NAME.app.zip.sha256")
+          if [ -n "${WINDOWS_ZIP:-}" ]; then files+=("dist/$WINDOWS_ZIP" "dist/$WINDOWS_ZIP.sha256"); fi
           gh release create "$RELEASE_TAG" \
             --verify-tag --prerelease \
             --title "zeroemu $VERSION" \
             --notes-file notes.md --generate-notes \
-            "dist/$NAME.tar.gz" dist/SHA256SUMS "dist/$NAME.app.zip" "dist/$NAME.app.zip.sha256" \
-            "dist/$WINDOWS_ZIP" "dist/$WINDOWS_ZIP.sha256"
+            "${files[@]}"
