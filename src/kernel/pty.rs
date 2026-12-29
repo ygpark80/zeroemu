@@ -9,7 +9,7 @@ use super::{ERESTARTSYS, Thread};
 use crate::errno::*;
 use crate::vfs::Vfs;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 pub const PTMX: u64 = 0x502;
 const PTS_MAJOR: u64 = 136;
@@ -80,7 +80,7 @@ struct State {
 pub struct Pty {
     pub index: u32,
     st: Mutex<State>,
-    cv: Condvar,
+    cv: super::park::WaitQueue,
 }
 
 static PTYS: LazyLock<Mutex<BTreeMap<u32, Weak<Pty>>>> = LazyLock::new(Mutex::default);
@@ -135,7 +135,7 @@ pub fn open_master(vfs: Option<Arc<Vfs>>) -> Result<End, i64> {
         pgrp: 0,
         sid: 0,
     };
-    let pty = Arc::new(Pty { index, st: Mutex::new(st), cv: Condvar::new() });
+    let pty = Arc::new(Pty { index, st: Mutex::new(st), cv: Default::default() });
     ptys.insert(index, Arc::downgrade(&pty));
     drop(ptys);
     if let Some(vfs) = &vfs
@@ -218,7 +218,7 @@ impl End {
                 return Err(ERESTARTSYS);
             }
             super::vcpus::blocking();
-            st = t.sleep(&self.pty.cv, st, super::IDLE);
+            st = t.sleep(&self.pty.cv, &self.pty.st, st, super::IDLE);
         }
     }
 
@@ -253,7 +253,7 @@ impl End {
                 return if done > 0 { Ok(done) } else { Err(ERESTARTSYS) };
             }
             super::vcpus::blocking();
-            st = t.sleep(&self.pty.cv, st, super::IDLE);
+            st = t.sleep(&self.pty.cv, &self.pty.st, st, super::IDLE);
         }
     }
 

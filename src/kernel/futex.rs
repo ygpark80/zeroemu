@@ -63,8 +63,8 @@ impl Waiter {
 
     /// For Thread::kick, once what the thread is to look at is set: wakes it if it
     /// sleeps here. Under the lock it looks and sleeps under, so the kick can't come
-    /// between the two and be lost, as one through Thread::sleeping_on can; that is
-    /// what lets a futex wait sleep for as long as it waits.
+    /// between the two and be lost; that is what lets a futex wait sleep for as long as
+    /// it waits.
     pub(super) fn kick(&self) {
         if self.st.lock().unwrap().asleep {
             self.cv.notify_one();
@@ -366,14 +366,17 @@ impl Kernel {
             let mut st = w.st.lock().unwrap();
             if !st.woken {
                 // Asked for its vCPU since blocking() looked: the ask's kick found it
-                // not asleep yet, and Thread::sleep looks only for signals and exits.
+                // not asleep yet, and the look below is only for signals and exits.
                 // blocking() gives the vCPU up, the next time round.
                 if t.give_back.load(Ordering::Relaxed) {
                     continue;
                 }
                 st.asleep = true;
                 let start = super::files::late_wake_log().then(Instant::now);
-                st = t.sleep(&w.cv, st, nap);
+                // Under the lock a kick takes, so one after this look finds it asleep.
+                if !t.interrupted() {
+                    st = w.cv.wait_timeout(st, nap).unwrap().0;
+                }
                 st.asleep = false;
                 fell_back = nap == BACKSTOP && start.is_some_and(|s| s.elapsed() >= nap);
             }

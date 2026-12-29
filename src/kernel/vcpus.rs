@@ -63,6 +63,7 @@
 //! back. So no two threads can each wait for what the other holds.
 
 use super::Thread;
+use super::park::WaitQueue;
 use crate::hv::{CpuState, Exit, Hypervisor, Kick, PageTableRoot, SyscallRegs, Urgency, Vcpu, set_thread_urgency};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -196,7 +197,7 @@ struct PoolState {
     /// straight back past the threads it yielded to. Those that woke from sleep come
     /// before those back from a slice that have not waited one yet (`acquire`'s
     /// `woke`): (ticket, its wake-up, whether it woke, when it got in line).
-    queue: VecDeque<(u64, Arc<Condvar>, bool, Instant)>,
+    queue: VecDeque<(u64, Arc<WaitQueue>, bool, Instant)>,
 }
 
 impl PoolState {
@@ -407,7 +408,7 @@ impl Pool {
         }
         st.next += 1;
         let ticket = st.next;
-        let cv = Arc::new(Condvar::new());
+        let cv = Arc::new(WaitQueue::default());
         let now = Instant::now();
         let at = place_in_line(st.queue.iter().map(|e| (e.2, now.saturating_duration_since(e.3))), woke);
         st.queue.insert(at, (ticket, cv.clone(), woke, now));
@@ -416,6 +417,8 @@ impl Pool {
             WAITED.fetch_add(1, Ordering::Relaxed);
         }
         let got = loop {
+            // Before looking: dying, or no longer background work, is told by a kick.
+            let seen = t.told();
             if t.dying.load(Ordering::Acquire) || !still_wanted() {
                 break false;
             }
@@ -437,7 +440,7 @@ impl Pool {
                     h.thread.kick();
                 }
             }
-            st = t.wait_for_turn(&cv, st, if first { SLICE / 2 } else { super::IDLE });
+            st = t.wait_for_turn(seen, &cv, &self.st, st, if first { SLICE / 2 } else { super::IDLE });
         };
         st.queue.retain(|(x, ..)| *x != ticket);
         self.waiting.fetch_sub(1, Ordering::Relaxed);
@@ -586,9 +589,11 @@ trait Runner {
     fn in_guest(&self) -> bool;
     /// Stops it if it runs guest code, so that it comes to the door.
     fn stop_in_guest(&self);
-    /// Sleeps on `cv` until it is notified, the thread is kicked or nudged, or `timeout`
-    /// passes.
-    fn wait_turn<'a, T>(&self, cv: &Condvar, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T>;
+    /// Thread::told: before looking at is_dying and asked_for_vcpu, for `wait_turn`.
+    fn told(&self) -> u64;
+    /// Sleeps on `cv` until it is notified, the thread is kicked or nudged after `seen`
+    /// was read, or `timeout` passes, with `g`, which holds `m`, let go meanwhile.
+    fn wait_turn<'a, T>(&self, seen: u64, cv: &WaitQueue, m: &'a Mutex<T>, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T>;
 }
 
 impl Runner for Thread {
@@ -610,9 +615,12 @@ impl Runner for Thread {
         // vCPU or a kernel lock, which waking it would not hurry.
         self.kick_vcpu();
     }
-    fn wait_turn<'a, T>(&self, cv: &Condvar, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T> {
+    fn told(&self) -> u64 {
+        Thread::told(self)
+    }
+    fn wait_turn<'a, T>(&self, seen: u64, cv: &WaitQueue, m: &'a Mutex<T>, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T> {
         // Only dying ends it: a signal can't be handled until the thread runs.
-        self.wait_for_turn(cv, g, timeout)
+        self.wait_for_turn(seen, cv, m, g, timeout)
     }
 }
 
@@ -700,7 +708,7 @@ impl<R: Runner> Held<R> {
 /// A thread in line for a core.
 struct Waiter<R> {
     ticket: u64,
-    cv: Arc<Condvar>,
+    cv: Arc<WaitQueue>,
     who: Arc<R>,
     spent: bool,
 }
@@ -870,7 +878,7 @@ impl<R: Runner> Cores<R> {
         }
         st.next += 1;
         let ticket = st.next;
-        let cv = Arc::new(Condvar::new());
+        let cv = Arc::new(WaitQueue::default());
         let w = Waiter { ticket, cv: cv.clone(), who: who.clone(), spent };
         if display {
             st.display.push_back(w);
@@ -885,6 +893,7 @@ impl<R: Runner> Cores<R> {
         self.waiting.fetch_add(1, Ordering::SeqCst);
         self.waits.fetch_add(1, Ordering::Relaxed);
         loop {
+            let seen = who.told();
             if who.is_dying() {
                 match st.handed.remove(&ticket) {
                     // Handed one as it died: on to the next in line. It never started,
@@ -926,7 +935,7 @@ impl<R: Runner> Cores<R> {
             // isn't empty, display_time runs.
             let behind_display = st.rest.front().is_some_and(|w| w.ticket == ticket) && !st.display.is_empty();
             let due = behind_display.then(|| st.rest_wait.checked_sub(st.rest_waited(now).unwrap_or_default())).flatten().filter(|d| !d.is_zero());
-            st = who.wait_turn(&cv, st, if first { SLICE / 2 } else { due.unwrap_or(super::IDLE) });
+            st = who.wait_turn(seen, &cv, &self.st, st, if first { SLICE / 2 } else { due.unwrap_or(super::IDLE) });
         }
     }
 
@@ -1775,9 +1784,12 @@ mod tests {
         fn stop_in_guest(&self) {
             self.kicks.fetch_add(1, Ordering::Relaxed);
         }
-        fn wait_turn<'a, T>(&self, cv: &Condvar, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T> {
+        fn told(&self) -> u64 {
+            0
+        }
+        fn wait_turn<'a, T>(&self, seen: u64, cv: &WaitQueue, m: &'a Mutex<T>, g: MutexGuard<'a, T>, timeout: Duration) -> MutexGuard<'a, T> {
             // Nothing wakes a fake when its flags change, so it looks again soon.
-            cv.wait_timeout(g, timeout.min(Duration::from_millis(2))).unwrap().0
+            cv.wait(&Arc::default(), seen, m, g, timeout.min(Duration::from_millis(2)))
         }
     }
 

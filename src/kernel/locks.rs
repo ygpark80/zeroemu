@@ -8,7 +8,7 @@ use super::Thread;
 use crate::errno::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 
 /// What a lock is on: (filesystem, inode), or a stand-in for objects
 /// outside the namespace.
@@ -44,7 +44,7 @@ struct State {
 pub struct Locks {
     st: Mutex<State>,
     /// Signalled whenever a lock goes away, for blocked SETLKW / flock.
-    released: Condvar,
+    released: super::park::WaitQueue,
     /// Locks held anywhere: closing a file only looks when there are any.
     held: AtomicUsize,
 }
@@ -165,12 +165,12 @@ impl Locks {
         self.held.store(n, Ordering::Relaxed);
     }
 
-    fn block<'a>(&self, t: &Thread, st: std::sync::MutexGuard<'a, State>) -> Result<std::sync::MutexGuard<'a, State>, i64> {
+    fn block<'a>(&'a self, t: &Thread, st: std::sync::MutexGuard<'a, State>) -> Result<std::sync::MutexGuard<'a, State>, i64> {
         if t.interrupted() {
             return Err(super::ERESTARTSYS);
         }
         super::vcpus::blocking();
-        Ok(t.sleep(&self.released, st, super::IDLE))
+        Ok(t.sleep(&self.released, &self.st, st, super::IDLE))
     }
 }
 
