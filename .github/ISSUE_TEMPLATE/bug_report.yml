@@ -19,7 +19,7 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Include the command line you used, or say that you opened zeroemu.app.
+      description: Include the command line you used, or say that you opened zeroemu.app or zeroemu.exe.
       value: |
         1.
         2.
@@ -45,8 +45,8 @@ body:
   - type: input
     id: mac
     attributes:
-      label: Mac and macOS version
-      description: The model and chip (Apple menu > About This Mac), and what `sw_vers -productVersion` prints.
+      label: Computer and its system
+      description: On a Mac, the model and chip (Apple menu > About This Mac), and what `sw_vers -productVersion` prints. On Windows, the PC's model; `zeroemu doctor` says the rest.
       placeholder: MacBook Pro, M3 Pro, macOS 26.1
     validations:
       required: true
@@ -54,7 +54,7 @@ body:
     id: doctor
     attributes:
       label: zeroemu doctor
-      description: The whole output. It shows your home folder's path (`/Users/<your name>`); edit that out if you like.
+      description: The whole output. It shows your home folder's path (with your user name); edit that out if you like.
       render: text
     validations:
       required: true
