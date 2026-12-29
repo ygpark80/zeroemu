@@ -12,7 +12,7 @@ use crate::mm::AddressSpace;
 use crate::phys::PAGE;
 use crate::vfs::{Node, S_IFLNK, S_IFMT, S_IFREG};
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 
 const CLONE_VM: u64 = 0x100;
 const CLONE_FILES: u64 = 0x400;
@@ -167,7 +167,7 @@ impl Kernel {
             sig: Mutex::new(parent.sig.lock().unwrap().clone()),
             threads: Mutex::new(Vec::new()),
             children: Mutex::new(Vec::new()),
-            child_cv: Condvar::new(),
+            child_cv: Default::default(),
             status: Mutex::new(None),
             exiting: Mutex::new(None),
             pending: Default::default(),
@@ -560,7 +560,7 @@ impl Kernel {
                 return Err(ERESTARTSYS);
             }
             super::vcpus::blocking();
-            children = t.sleep(&proc.child_cv, children, super::IDLE);
+            children = t.sleep(&proc.child_cv, &proc.children, children, super::IDLE);
         }
     }
 

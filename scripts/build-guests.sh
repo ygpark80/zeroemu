@@ -40,8 +40,10 @@ done
 
 # x86_64 only: its own registers and signal frame.
 build x86_64 x86 c x86_x86_64
-# arm64 only: clocks reads the counter and the vDSO, which x86_64 guests aren't given.
-build aarch64 clocks c clocks_aarch64
+# arm64 only: both read the counter, and clocks the vDSO, which x86_64 guests aren't given.
+for t in clocks wakes; do
+    build aarch64 "$t" c "${t}_aarch64"
+done
 for t in fault bench; do
     build aarch64 "${t}_aarch64" S "${t}_aarch64"
 done

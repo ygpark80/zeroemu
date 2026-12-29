@@ -675,6 +675,9 @@ impl Kernel {
         // Published before looking, so a signal sent after the look finds us.
         t.sigwait_set.store(want, Ordering::SeqCst);
         let result = loop {
+            // Before the look too: those signals are blocked, so `nap` wouldn't see one
+            // that came since.
+            let seen = t.told();
             if let Some((sig, si)) = t.take_from(want) {
                 if info != 0
                     && let Err(e) = t.proc.mm().write(info, &si.0)
@@ -691,7 +694,7 @@ impl Kernel {
             }
             let nap = deadline.map_or(super::IDLE, |d| d.saturating_duration_since(std::time::Instant::now()).min(super::IDLE));
             super::vcpus::blocking();
-            t.nap(nap);
+            t.nap_since(seen, nap);
         };
         t.sigwait_set.store(0, Ordering::SeqCst);
         result

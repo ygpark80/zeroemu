@@ -193,13 +193,6 @@ Emulator. [INTERNALS.md](INTERNALS.md) says how each part works.
 
 ## Threads and signals
 
-- A signal or an exit that comes just as a thread goes to sleep in `sigsuspend`,
-  `nanosleep`, `wait4`, a pipe or pty read or write, a file lock or binder, or while it
-  waits for a vCPU, can be missed until the sleep's 2-second limit runs out. The thread
-  is told without taking the lock it sleeps under (`Thread::sleep`). In `rt_sigtimedwait`
-  (ART's signal catcher waits for SIGQUIT there) the window is wider: any of the
-  awaited signals sent between its look at what is pending and its sleep can wait the
-  2 seconds. Futex waits and `poll`, `select` and `epoll_wait` aren't affected.
 - `futex` has no FUTEX_WAKE_OP, FUTEX_WAIT_REQUEUE_PI or FUTEX_CMP_REQUEUE_PI: they
   return ENOSYS.
 - FUTEX_CMP_REQUEUE, FUTEX_LOCK_PI and FUTEX_UNLOCK_PI read or change the futex word
